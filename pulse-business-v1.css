@@ -142,3 +142,19 @@ html[data-theme] #appShell #view-intelligence .mi-manage{margin:8px 0}
 #view-intelligence .mi-navigation>.mi-nav-group:first-child .pb-tabs button{min-height:62px;text-align:left}
 #view-intelligence .rp-auto .btn,#view-intelligence .pb-contract-quick .btn{max-width:100%;white-space:normal}
 @media(max-width:600px){#view-intelligence .rp-auto,#view-intelligence .pb-contract-quick{padding:12px}#view-intelligence .mi-navigation>.mi-nav-group:first-child .pb-tabs{grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr))}}
+
+
+/* Price research: prioritize essential input, search, report and recovery. */
+#view-intelligence #pbPrices .rp-extra{margin-top:18px;background:transparent}
+#view-intelligence #pbPrices .rp-extra>.rp-advanced{margin:10px 0;padding:10px}
+#view-intelligence #pbPrices .rp-item-notes{font-size:12px;color:var(--pulse-secondary);margin:6px 0}
+#view-intelligence #pbPrices .rp-item-notes summary{cursor:pointer}
+#view-intelligence #pbPrices .rp-item-notes label{display:grid;gap:5px;margin-top:8px}
+#view-intelligence #pbPrices .rp-item-notes input{width:100%;min-width:0}
+#view-intelligence #pbPrices .rp-items .pb-fields{grid-template-columns:minmax(0,2fr) minmax(85px,1fr) minmax(85px,1fr)}
+#view-intelligence #pbPrices .rp-report{margin-top:16px;padding:18px;border-radius:14px}
+#view-intelligence #pbPrices .rp-download-links{display:flex;flex-wrap:wrap;gap:8px}
+#view-intelligence #pbPrices .rp-download-links a{display:inline-flex;align-items:center;min-height:38px;text-decoration:none}
+#view-intelligence #pbPrices .rp-download-links:empty{display:none}
+#view-intelligence #pbPrices .rp-report [role=status]:not(:empty){padding:8px 0;font-size:13px;color:var(--pulse-ink);overflow-wrap:anywhere}
+@media(max-width:600px){#view-intelligence #pbPrices .rp-items .pb-fields{grid-template-columns:repeat(2,minmax(0,1fr))}#view-intelligence #pbPrices .rp-items .pb-fields label:first-child{grid-column:1/-1}#view-intelligence #pbPrices .rp-report{padding:12px}}

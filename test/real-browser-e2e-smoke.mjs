@@ -635,7 +635,10 @@ try{
  note('Market clean workspace: focused tools, regional drilldown, lookup and responsive themes passed');
  await page.locator('[data-pb-tab="prices"]').click();
  await page.locator('#pbPrices .rp-item').first().waitFor({timeout});assert.ok(!(await page.locator('#pbMarketPro').isVisible()));
- await page.locator('#pbPrices .rp-advanced').filter({has:page.locator('input[name="agency"]')}).locator('summary').click();
+ assert.ok(await page.locator('#pbPrices input[name="agency"]').isVisible(),'Required report data visible by default');
+ assert.equal(await page.locator('#pbPrices .rp-extra').getAttribute('open'),null,'Advanced tools collapsed');
+ await page.locator('#pbPrices button').filter({hasText:/^Baixar PDF$/}).click();
+ await page.locator('#pbPrices .rp-report').getByText('Preencha órgão, responsável e objeto da contratação.',{exact:true}).waitFor({timeout});
  await page.locator('#pbPrices input[name="agency"]').fill('Órgão QA');
  await page.locator('#pbPrices input[name="responsible"]').fill('Responsável QA');
  await page.locator('#pbPrices input[name="object"]').fill('Pesquisa QA');
@@ -648,7 +651,8 @@ try{
  await second.locator('input[name="description"]').fill('Item QA 2');await second.locator('input[name="unit"]').fill('KG');await second.locator('input[name="quantity"]').fill('3');
  // Only browser CI interception; no synthetic references persist or reach report API.
  await page.route('**/api/dashboard/prices/query?*',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({mode:'catalog',rows:[{key:'fixture',process:'fixture',description:'Item QA',source:'Fixture isolada',unit:'KG',price:9,quantity:10,date:'2026-11-24',org:'Órgão QA',uf:'RN',reference:'fixture',url:'https://pncp.gov.br/app/editais/12345678000199/2026/1',token:'fixture-only'}],total:1})}));
- await page.locator('#pbPrices .rp-advanced').filter({has:page.locator('.rp-search')}).locator('summary').click();
+ await page.locator('#pbPrices .rp-extra>summary').click();
+ await page.locator('#pbPrices .rp-extra>details').filter({has:page.locator('.rp-search')}).locator(':scope>summary').click();
  await page.locator('#pbPrices select[name="mode"]').selectOption('material');
  await page.locator('#pbPrices input[name="code"]').fill('123');
  await page.locator('#pbPrices .rp-search button[type="submit"]').click();
@@ -665,6 +669,7 @@ try{
   const [download]=await Promise.all([page.waitForEvent('download',{timeout}),page.locator('#pbPrices button').filter({hasText:label}).click()]);
   assert.equal(download.suggestedFilename(),'radar-pesquisa-precos.'+ext);
   const stream=await download.createReadStream();const chunks=[];for await(const chunk of stream)chunks.push(chunk);const bytes=Buffer.concat(chunks);assert.equal(bytes.subarray(0,ext==='pdf'?5:2).toString(),ext==='pdf'?'%PDF-':'PK');
+  const fallback=page.locator('#pbPrices .rp-download-links a[data-format="'+ext+'"]');await fallback.waitFor({state:'visible'});const [retry]=await Promise.all([page.waitForEvent('download',{timeout}),fallback.click()]);assert.equal(retry.suggestedFilename(),'radar-pesquisa-precos.'+ext);
  }
  for(const theme of ['light','dark']){await page.setViewportSize({width:390,height:844});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);const size=await page.evaluate(()=>({w:innerWidth,s:document.documentElement.scrollWidth}));assert.ok(size.s<=size.w+6,'Prices mobile overflow '+theme)}
  await page.setViewportSize({width:1280,height:800});
@@ -692,7 +697,7 @@ try{
  note('Guided price discovery: object shortcut, contract origin, registered ata items and imported list passed');
  // Actual authenticated workbook import, persistence and native document download.
  const ExcelJS=(await import('exceljs')).default,w=new ExcelJS.Workbook(),ws=w.addWorksheet('Itens');ws.addRow(['Descrição','Unidade','Quantidade','CATMAT']);ws.addRow(['Material QA','KG',5,123]);
- await page.locator('#pbPrices .rp-advanced').filter({has:page.locator('.rp-suite')}).locator('summary').click();
+ await page.locator('#pbPrices .rp-extra>details').filter({has:page.locator('.rp-suite')}).locator(':scope>summary').click();
  await page.locator('#pbPrices input[type="file"]').setInputFiles({name:'itens-qa.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(await w.xlsx.writeBuffer())});
  await page.locator('#pbPrices button').filter({hasText:/^Importar arquivo XLSX$/}).click();
  await page.locator('#pbPrices button').filter({hasText:/^Pesquisar código 123$/}).waitFor({timeout});
