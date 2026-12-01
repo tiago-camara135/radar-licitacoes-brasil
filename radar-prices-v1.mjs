@@ -14,7 +14,8 @@ const list=b=>Array.isArray(b)?b:Array.isArray(b?.data)?b.data:Array.isArray(b?.
 const pncp='https://pncp.gov.br/api/pncp/v1/orgaos/';
 const compras='https://dadosabertos.compras.gov.br';
 const federalTransport=createPncpTransport({spacing:350,maxConcurrent:2,maxRetries:1,timeoutMs:7000,cacheMs:90000,acceptBody:b=>b&&typeof b==='object'});
-const official=async url=>(await (new URL(url).hostname==='dadosabertos.compras.gov.br'?federalTransport:transport).get(url)).body;
+const catalogueHintsTransport=createPncpTransport({spacing:1000,maxConcurrent:1,maxRetries:0,timeoutMs:6500,cacheMs:120000,acceptBody:b=>b&&typeof b==='object'});
+const official=async url=>{const host=new URL(url).hostname;return (await (host==='dadosabertos.compras.gov.br'?federalTransport:host==='catmat.com.br'?catalogueHintsTransport:transport).get(url)).body};
 function checkedList(body){const a=list(body);if(!a)throw Object.assign(new Error('Resposta oficial sem lista reconhecida.'),{status:503});return a}
 function int(v,min=1,max=999999999){const n=Number(v);if(!Number.isInteger(n)||n<min||n>max)throw bad('Identificador ou página inválida.');return n}
 function control(v){const s=clean(v,80),m=s.match(/^(\d{14})-1-(\d{1,9})\/(\d{4})(?:-(\d{1,9}))?$/);if(!m)throw bad('Informe o número de controle PNCP de uma compra ou ata.');return {cnpj:m[1],seq:int(m[2]),year:int(m[3],2000,2100),ata:m[4]?int(m[4]):null,purchase:m[1]+'-1-'+String(Number(m[2])).padStart(6,'0')+'/'+m[3],id:s}}
@@ -196,12 +197,22 @@ export async function instrumentBasket(uid,p,get=official){
  }
  if(rows.length<limit&&catalog&&directRecords===0&&directChecked===0&&Date.now()<deadline-5000)await directArp();
  if(rows.length<limit&&catalog&&Date.now()<deadline-5000){const extraDocs=await discover();for(const doc of [...new Map(extraDocs.map(x=>[x.id,x])).values()]){if(rows.length>=limit||documents>=9||Date.now()>=deadline)break;if(instruments.has(doc.id)||docs.some(x=>x.id===doc.id))continue;documents++;try{if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}else{const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}}catch{failures++}}}
+ if(rows.length<limit&&catalog&&page<8&&Date.now()>=deadline-3000)next=(page+1)*100;
  if(next===null&&rows.length<limit&&page<100&&(settled.some(s=>s.status==='fulfilled'&&s.value.has_more)||catalog&&(directMore||page<8)))next=(page+1)*100;
  return result();
 }
 export async function priceQuery(uid,p,get=official){
  const mode=p.get('mode')||'search',page=int(p.get('page')||1,1,100),uf=clean(p.get('uf'),2).toUpperCase();if(uf&&!/^[A-Z]{2}$/.test(uf))throw bad('UF inválida.');
  if(mode==='auto')return p.get('evidence')==='instrument'?instrumentBasket(uid,p,get):autoPriceQuery(uid,p,get);
+ if(mode==='catalog-suggest'){
+  const q=clean(p.get('q'),180);if(q.length<3)throw bad('Informe a descrição do material.');const source='https://catmat.com.br/api/v1/search?'+new URLSearchParams({q,size:'20'});
+  const b=await get(source);if(!Array.isArray(b?.hits))throw Object.assign(Error('Busca textual de catálogo indisponível.'),{status:503});
+  const terms=words(q),hits=b.hits.filter(z=>/^\d{1,8}$/.test(String(z.codigo_item))&&terms.every(w=>new Set(words(z.descricao_item)).has(w)));
+  const codes=[...new Set(hits.map(z=>String(z.codigo_item)))].slice(0,6);
+  const verified=await Promise.allSettled(codes.map(async code=>{const url=compras+'/modulo-material/4_consultarItemMaterial?'+new URLSearchParams({pagina:'1',tamanhoPagina:'10',codigoItem:code});const entries=checkedList(await get(url));const row=entries.find(z=>String(z.codigoItem)===code&&z.statusItem===true&&terms.every(w=>new Set(words(z.descricaoItem)).has(w)));return row?{code,type:'material',description:clean(row.descricaoItem,1200),url}:null}));
+  return {mode,rows:verified.filter(x=>x.status==='fulfilled'&&x.value).map(x=>x.value),warning:'Sugestões de código conferidas no catálogo oficial. Escolha a especificação correspondente; nenhuma cotação foi atribuída automaticamente.'};
+ }
+
  if(mode==='contract-prices')return contractItemPrices(uid,p.get('instrument'),get,clean(p.get('term'),180),clean(p.get('unit'),100),uf);
  if(mode==='smart'){
   const terms=smartTerms(p.get('q'));if(!terms.length)throw bad('Digite pelo menos três caracteres.');
