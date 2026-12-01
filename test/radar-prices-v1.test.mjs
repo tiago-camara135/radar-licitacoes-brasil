@@ -98,3 +98,11 @@ test('automatic price search reports incomplete samples instead of inventing evi
  assert.equal(d.complete,false);assert.deepEqual(d.rows,[]);assert.match(d.warning,/insuficiente/);
  await assert.rejects(priceQuery(42,new URLSearchParams({mode:'auto',description:'Pneu',unit:''}),async()=>({items:[]})),/unidade/);
 });
+
+test('preliminary export preserves evidence without declaring an official estimate',async()=>{
+ const b={...body([signed(1,8),signed(2,10),signed(3,20)]),agency:'',responsible:'',object:'',confirmed:false};
+ const r=buildPriceReport(42,b,{preview:true});assert.equal(r.preview,true);assert.equal(r.items[0].count,3);assert.equal(r.items[0].median,10);assert.equal(r.items[0].estimate,null);assert.equal(r.total,null);assert.match(r.warning,/PRÉVIA/);assert.equal(r.agency,'Órgão não informado');
+ assert.throws(()=>buildPriceReport(42,b),/confirme/);assert.throws(()=>buildPriceReport(43,b,{preview:true}),/sessão/);
+ const pdf=await pricePdf(r);assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+ const w=new ExcelJS.Workbook();await w.xlsx.load(await priceExcel(r));assert.equal(w.getWorksheet('Resumo').getCell('F2').value,null);assert.equal(w.getWorksheet('Referências').getCell('F2').value,8);
+});

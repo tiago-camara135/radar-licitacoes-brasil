@@ -161,9 +161,9 @@ export async function priceQuery(uid,p,get=official){
  const rows=checkedList(await get(u)).filter(z=>Number(z.situacaoCompraItemResultadoId)===1&&!z.dataCancelamento&&(!z.moedaEstrangeira||z.moedaEstrangeira==='BRL')&&Number(z.numeroItem)===item&&Number(z.percentualDesconto||0)===0&&positive(z.valorUnitarioHomologado)&&positive(z.quantidadeHomologada)&&date(z.dataResultado)&&positive(z.sequencialResultado)).map(z=>priceRow(uid,sourceRow({key:'pncp:'+c.purchase+':'+item+':'+z.sequencialResultado,process:'pncp:'+c.purchase,source:'PNCP — resultado homologado',description:clean(raw.descricao,1200),unit:clean(raw.unidadeMedida,100),price:positive(z.valorUnitarioHomologado),quantity:positive(z.quantidadeHomologada),date:date(z.dataResultado),org:clean(purchase.orgaoEntidade?.razaoSocial,250),uf:clean(purchase.unidadeOrgao?.ufSigla,2),supplier:z.tipoPessoa==='PJ'&&clean(z.niFornecedor,20).replace(/\D/g,'').length===14?clean(z.nomeRazaoSocialFornecedor,200):'',catalog:clean(raw.catalogoCodigoItem,30),item:String(item),reference:c.purchase+' / item '+item+' / resultado '+z.sequencialResultado,url:u,ata_url:null,regime:'',validity:null})));
  return {mode,rows:rows.filter(z=>!uf||z.uf===uf),warning:c.ata?'Resultado homologado da compra, não preço confirmado da ata.':''};
 }
-export function buildPriceReport(uid,body){
- const object=clean(body?.object,600),agency=clean(body?.agency,250),responsible=clean(body?.responsible,200),notes=clean(body?.notes,2000),method=body?.method;
- if(!object||!agency||!responsible||!['median','mean','min'].includes(method)||body?.confirmed!==true||!Array.isArray(body.items)||!body.items.length||body.items.length>30)throw bad('Informe órgão, responsável, objeto, método e confirme a análise de comparabilidade (até 30 itens).');
+export function buildPriceReport(uid,body,{preview=false}={}){
+ const object=clean(body?.object,600)||(preview?'Objeto não informado':''),agency=clean(body?.agency,250)||(preview?'Órgão não informado':''),responsible=clean(body?.responsible,200)||(preview?'Responsável não informado':''),notes=clean(body?.notes,2000),method=body?.method;
+ if(!object||!agency||!responsible||!['median','mean','min'].includes(method)||(!preview&&body?.confirmed!==true)||!Array.isArray(body.items)||!body.items.length||body.items.length>30)throw bad('Informe órgão, responsável, objeto, método e confirme a análise de comparabilidade (até 30 itens).');
  if(body.items.reduce((n,i)=>n+(Array.isArray(i?.tokens)?i.tokens.length:0),0)>200)throw bad('Limite de 200 referências por relatório.');
  const asOf=today(),cut=new Date(asOf+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10);
  const items=body.items.map((it,i)=>{
@@ -176,9 +176,9 @@ export function buildPriceReport(uid,body){
   // Cross-system duplicate review is required; source ids may not align.
   const values=refs.map(r=>r.price).sort((a,b)=>a-b),n=values.length,ready=n>=3;
   const mean=n?values.reduce((a,b)=>a+b,0)/n:null,median=n?(values[(n-1)>>1]+values[n>>1])/2:null;
-  const estimate=ready?({median,mean,min:values[0]})[method]:null;
+  const estimate=ready&&!preview?({median,mean,min:values[0]})[method]:null;
   return {number:i+1,description,unit:u,quantity,notes:clean(it.notes,500),analysis:criticalStats(values),refs,count:n,min:n?values[0]:null,max:n?values[n-1]:null,mean,median,estimate,total:estimate===null?null:Math.round((estimate*quantity+Number.EPSILON)*100)/100,ready}
  });
- return {object,agency,responsible,notes,method,date:asOf,generated_at:new Date().toISOString(),items,ready:items.every(i=>i.ready),total:items.every(i=>i.ready)?items.reduce((s,i)=>s+i.total,0):null,warning:'Pesquisa preliminar. Valores nominais de fontes oficiais; não houve correção monetária automática. Responsável deve conferir especificação, unidade, escala, local, condições, alterações da ata, duplicidades entre fontes, excluir discrepâncias justificadamente e observar regulamento aplicável. Não substitui análise administrativa.'};
+ return {object,agency,responsible,notes,method,date:asOf,generated_at:new Date().toISOString(),items,ready:items.every(i=>i.ready),total:!preview&&items.every(i=>i.ready)?items.reduce((s,i)=>s+i.total,0):null,preview,warning:(preview?'PRÉVIA PARA CONFERÊNCIA — comparabilidade não confirmada; sem valor estimado oficial. ':'')+'Pesquisa preliminar. Valores nominais de fontes oficiais; não houve correção monetária automática. Responsável deve conferir especificação, unidade, escala, local, condições, alterações da ata, duplicidades entre fontes, excluir discrepâncias justificadamente e observar regulamento aplicável. Não substitui análise administrativa.'};
 }
 export const __priceTest={unit,control,pack,unpack};
