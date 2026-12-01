@@ -1,7 +1,7 @@
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {criticalStats,smartTerms,healthSearch} from './radar-suite-v2.mjs';
 import {createPncpTransport} from './pncp-transport-v1.mjs';
-const transport=createPncpTransport({spacing:500,maxConcurrent:2,maxRetries:0,timeoutMs:11000,acceptBody:b=>b&&typeof b==='object'});
+const transport=createPncpTransport({spacing:500,maxConcurrent:2,maxRetries:1,timeoutMs:7000,acceptBody:b=>b&&typeof b==='object'});
 const SECRET=randomBytes(32);
 const bad=m=>Object.assign(new Error(m),{status:400});
 const clean=(v,n=500)=>String(v??'').trim().slice(0,n);
@@ -13,7 +13,8 @@ const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',ye
 const list=b=>Array.isArray(b)?b:Array.isArray(b?.data)?b.data:Array.isArray(b?.resultado)?b.resultado:null;
 const pncp='https://pncp.gov.br/api/pncp/v1/orgaos/';
 const compras='https://dadosabertos.compras.gov.br';
-const official=async url=>(await transport.get(url)).body;
+const federalTransport=createPncpTransport({spacing:350,maxConcurrent:2,maxRetries:1,timeoutMs:7000,cacheMs:90000,acceptBody:b=>b&&typeof b==='object'});
+const official=async url=>(await (new URL(url).hostname==='dadosabertos.compras.gov.br'?federalTransport:transport).get(url)).body;
 function checkedList(body){const a=list(body);if(!a)throw Object.assign(new Error('Resposta oficial sem lista reconhecida.'),{status:503});return a}
 function int(v,min=1,max=999999999){const n=Number(v);if(!Number.isInteger(n)||n<min||n>max)throw bad('Identificador ou página inválida.');return n}
 function control(v){const s=clean(v,80),m=s.match(/^(\d{14})-1-(\d{1,9})\/(\d{4})(?:-(\d{1,9}))?$/);if(!m)throw bad('Informe o número de controle PNCP de uma compra ou ata.');return {cnpj:m[1],seq:int(m[2]),year:int(m[3],2000,2100),ata:m[4]?int(m[4]):null,purchase:m[1]+'-1-'+String(Number(m[2])).padStart(6,'0')+'/'+m[3],id:s}}
@@ -24,11 +25,11 @@ function unpack(uid,t){if(typeof t!=='string'||t.length>12000)throw bad('Referê
 const priceRow=(uid,r)=>({...r,token:pack(uid,r)});
 function sourceRow(r){return { ...r,accessed_at:new Date().toISOString() }}
 function federalRow(z,code,source){
- const purchase=typeof z.idCompra==='string'&&/^\d+$/.test(z.idCompra)?z.idCompra:typeof z.idCompraItem==='string'&&/^\d{20,25}$/.test(z.idCompraItem)?z.idCompraItem.slice(0,-5):null;
+ const purchase=typeof z.idCompraItem==='string'&&/^\d{20,25}$/.test(z.idCompraItem)?z.idCompraItem.slice(0,-5):typeof z.idCompra==='string'&&/^\d+$/.test(z.idCompra)?z.idCompra:null;
  const item=clean(z.idCompraItem||z.idItemCompra,80);
  const baseUnit=clean(z.nomeUnidadeFornecimento||z.siglaUnidadeFornecimento||z.nomeUnidadeMedida||z.siglaUnidadeMedida,100);
  const capacity=positive(z.capacidadeUnidadeFornecimento),measure=clean(z.nomeUnidadeMedida||z.siglaUnidadeMedida,60);
- const u=capacity&&measure?baseUnit+' '+capacity+' '+measure:baseUnit;
+ const u=capacity?baseUnit+' '+capacity+(measure?' '+measure:' (medida não informada)'):baseUnit;
  if(String(z.codigoItemCatalogo)!==String(code)||!positive(z.precoUnitario)||!positive(z.quantidade)||!item||!purchase||!date(z.dataResultado)||Number(z.percentualMaiorDesconto||0)>0||!u)return null;
  return sourceRow({key:'compras:'+purchase+':'+item,process:'compras:'+purchase,source:'Compras.gov.br — preço praticado',description:clean(z.descricaoDetalhadaItem||z.descricaoItem,1200),unit:u,price:positive(z.precoUnitario),quantity:positive(z.quantidade),date:date(z.dataResultado),org:clean(z.nomeUasg||z.nomeOrgao,250),uf:clean(z.estado,2),supplier:clean(z.niFornecedor,20).replace(/\D/g,'').length===14?clean(z.nomeFornecedor,200):'',catalog:String(code),item:clean(z.numeroItemCompra,20),reference:item+' / compra '+purchase,url:source,ata_url:null,regime:clean(z.forma,30),validity:null})}
 // Object-first discovery: preserve instrument identity and link only to validated purchase IDs.
@@ -67,16 +68,23 @@ async function objectSearch(p,get,page,uf){
 export async function autoPriceQuery(uid,p,get=official){
  const description=clean(p.get('description'),4000),requestedUnit=clean(p.get('unit'),100),q=clean(p.get('q')||description,180),kind=p.get('kind')||'all',uf=clean(p.get('uf'),2).toUpperCase();
  if(description.length<3||q.length<3||!requestedUnit||!['all','ata','edital','contrato'].includes(kind)||uf&&!/^[A-Z]{2}$/.test(uf))throw bad('Informe especificação, unidade e fonte válidas.');
- const terms=words(description),matches=r=>{const candidate=new Set(words(r.description));return terms.length>0&&terms.every(w=>candidate.has(w))};
+ const normalized=v=>fold(v).replace(/\b(quilogramas?|quilos?)\b/g,'kg').replace(/\b(unidades?|unitarios?)\b/g,'un').replace(/\b(litros?)\b/g,'l');
+ const terms=words(normalized(description)),matches=r=>{const candidate=new Set(words(normalized(r.description)));return terms.length>0&&terms.every(w=>candidate.has(w))};
  const compatible=r=>matches(r)&&unit(r.unit)===unit(requestedUnit);
  const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+43000;
  const limit=int(p.get('limit')||3,1,3),cursor=int(p.get('cursor')||100,100,10059),startPage=Math.floor(cursor/100),startIndex=cursor%100;
  const rows=[],seen=new Set(clean(p.get('exclude'),500).split(',').filter(Boolean)),attempted=new Set();let failures=0,documents=0,successfulSearches=0,nextCursor=null;
  const run=opts=>priceQuery(uid,new URLSearchParams(opts),get);
+ const catalogTried=new Set(),knownCodes=[],catalogRows=[];let catalogMore=false;const sourceLock=p.get('source_lock')||'';if(!['','pncp','compras'].includes(sourceLock))throw bad('Fonte inválida.');
+ const addCode=(code,type)=>{if(/^\d{1,8}$/.test(String(code))&&['material','service'].includes(type)&&!knownCodes.some(x=>x.code===String(code)&&x.type===type))knownCodes.push({code:String(code),type})};
+ if(p.get('code'))addCode(p.get('code'),p.get('type')||'material');
+ async function tryCatalog(code,type){const k=type+':'+code;if(catalogTried.has(k)||sourceLock==='pncp'||!['all','edital'].includes(kind)||Date.now()>=deadline)return;catalogTried.add(k);try{const page=int(p.get('catalog_page')||1,1,100);const d=await run({mode:'catalog',code,type,uf,page:String(page)});successfulSearches++;catalogMore||=d.total>page*50;const distinct=new Set([...seen,...catalogRows.map(r=>r.process)]);for(const r of [...d.rows].sort((a,b)=>String(b.date).localeCompare(String(a.date)))){if(catalogRows.length>=limit)break;if(r.token&&r.process&&!distinct.has(r.process)&&compatible(r)&&positive(r.price)&&r.date>=cutoff&&r.date<=now){distinct.add(r.process);catalogRows.push(r)}}}catch{failures++}}
+ const explicit=knownCodes[0];if(explicit)await tryCatalog(explicit.code,explicit.type);
+ if(catalogRows.length<limit&&sourceLock!=='compras'){
  outer:for(let page=startPage;page<=Math.min(100,startPage+1)&&rows.length<limit;page++){
   let d;try{d=await run({mode:'object',q,kind,uf,page:String(page)});successfulSearches++;failures+=(d.failed||[]).length}catch{failures++;break}
   // Interleave document types to avoid exhausting the initial budget on only one source.
-  const groups=['edital','ata','contrato'].map(k=>d.rows.filter(r=>r.kind===k)),docs=[];for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++)for(const g of groups)if(g[i])docs.push(g[i]);
+  const groups=['edital','ata','contrato'].map(k=>d.rows.filter(r=>r.kind===k).sort((a,b)=>String(b.published||'').localeCompare(String(a.published||'')))),docs=[];for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++)for(const g of groups)if(g[i])docs.push(g[i]);
   for(let i=page===startPage?startIndex:0;i<docs.length;i++){
    if(rows.length>=limit||documents>=6||Date.now()>=deadline){nextCursor=page*100+i;break outer}
    const doc=docs[i];if(!doc.control||doc.cancelled||attempted.has(doc.control))continue;
@@ -87,6 +95,7 @@ export async function autoPriceQuery(uid,p,get=official){
     for(let itemPage=1;itemPage<=2&&Date.now()<deadline;itemPage++){
      const items=await run({mode,control:doc.control,page:String(itemPage)});
      const candidates=items.rows.filter(r=>matches(r)&&(isAta||unit(r.unit)===unit(requestedUnit))).slice(0,2);
+     for(const candidate of candidates){if(candidate.catalog&&candidate.type){addCode(candidate.catalog,candidate.type);await tryCatalog(candidate.catalog,candidate.type);if(catalogRows.length>=limit)break outer}}
      for(const candidate of candidates){
       if(Date.now()>=deadline)break;
       const found=await run({mode:isAta?'ata-prices':'pncp-price',control:doc.control,item:String(candidate.item),page:String(isAta?itemPage:1),uf});
@@ -102,8 +111,10 @@ export async function autoPriceQuery(uid,p,get=official){
   if(documents>=6||Date.now()>=deadline||page===startPage+1)break;
   nextCursor=null;
  }
+ }
  if(!successfulSearches)throw Object.assign(new Error('Pesquisa oficial indisponível.'),{status:503});
- return {mode:'auto',rows,complete:rows.length===limit,documents,failures,coverage_partial:true,has_more:nextCursor!==null,next_cursor:nextCursor,method:'Pesquisa no índice PNCP e conferência de itens homologados ou registrados. Termos técnicos e unidade coincidentes, uma referência por contratação, janela de 12 meses. Valores nominais, sujeitos à análise de comparabilidade.',warning:rows.length===limit?'Referências preliminares encontradas. Revise a equivalência técnica e comercial.':'Amostra insuficiente no recorte consultado. Continue a pesquisa em novos documentos ou complemente manualmente; nenhum preço foi inventado.'};
+ const useCatalog=sourceLock==='compras'||sourceLock!=='pncp'&&catalogRows.length>0&&catalogRows.length>=rows.length;const result=useCatalog?catalogRows:rows;const picked=useCatalog&&knownCodes.find(x=>catalogRows.some(r=>r.catalog===x.code));
+ return {mode:'auto',rows:result,complete:result.length===limit,documents,failures,coverage_partial:true,has_more:useCatalog?catalogMore:nextCursor!==null,next_cursor:nextCursor,catalog: picked||null,next_catalog_page:useCatalog&&catalogMore?Number(p.get('catalog_page')||1)+1:null,source_group:useCatalog?'compras':'pncp',method:'Pesquisa em índice PNCP e/ou preços praticados do Compras.gov.br por código CATMAT/CATSER confirmado. Termos técnicos e unidade compatíveis, uma referência por contratação, janela de 12 meses. Cestas automáticas de uma mesma família de fontes para evitar duplicidade entre sistemas. Valores nominais, sujeitos à análise.',warning:result.length===limit?'Referências preliminares encontradas. Revise a equivalência técnica e comercial.':'Amostra insuficiente no recorte consultado. Continue a pesquisa em novos documentos ou complemente manualmente; nenhum preço foi inventado.'};
 }
 export async function priceQuery(uid,p,get=official){
  const mode=p.get('mode')||'search',page=int(p.get('page')||1,1,100),uf=clean(p.get('uf'),2).toUpperCase();if(uf&&!/^[A-Z]{2}$/.test(uf))throw bad('UF inválida.');
