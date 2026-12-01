@@ -106,3 +106,19 @@ test('preliminary export preserves evidence without declaring an official estima
  const pdf=await pricePdf(r);assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
  const w=new ExcelJS.Workbook();await w.xlsx.load(await priceExcel(r));assert.equal(w.getWorksheet('Resumo').getCell('F2').value,null);assert.equal(w.getWorksheet('Referências').getCell('F2').value,8);
 });
+
+test('45-item report preserves long descriptions, date range, three prices and exports',async()=>{
+ const tokens=[signed(1,8),signed(2,10),signed(3,20)];
+ const b={...body(tokens),agencyCnpj:'12345678000195',department:'Licitações',phone:'1234',method:'mean',items:Array.from({length:45},(_,i)=>({description:'Material '+(i+1)+' '+('Especificação técnica completa e detalhada. ').repeat(45),unit:'UN',quantity:2,tokens}))};
+ const r=buildPriceReport(42,b);assert.equal(r.items.length,45);assert.equal(r.items[44].count,3);assert.equal(r.items[0].description,b.items[0].description.trim());assert.equal(r.agencyCnpj,b.agencyCnpj);assert.ok(r.search_start);assert.ok(r.search_end);assert.equal(r.items[0].mean,38/3);
+ const pdf=await pricePdf(r);assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
+ const w=new ExcelJS.Workbook();await w.xlsx.load(await priceExcel(r));assert.equal(w.getWorksheet('Resumo').rowCount,47);assert.equal(w.getWorksheet('Referências').rowCount,136);
+});
+test('automatic search resumes at next page position instead of repeating previously found purchases',async()=>{
+ const year=new Date().getUTCFullYear(),cnpj='12345678000199',control=n=>cnpj+'-1-'+String(n).padStart(6,'0')+'/'+year;
+ const documents=Array.from({length:8},(_,i)=>({document_type:'edital',numero_controle_pncp:control(i+1),description:'Pneu 100',uf:'RN'}));
+ const visited=[];
+ const mock=async u=>{const path=new URL(u).pathname;if(path==='/api/search/')return {items:documents,total:8};const n=Number(path.match(/\/compras\/\d{4}\/(\d+)/)?.[1]);if(path.endsWith('/itens')){visited.push(n);return [{numeroItem:1,descricao:n<=5?'Pneu 1000':'Pneu 100',unidadeMedida:'UNIDADE'}]}if(path.endsWith('/itens/1'))return {numeroItem:1,descricao:'Pneu 100',unidadeMedida:'UNIDADE',criterioJulgamentoId:1};if(path.endsWith('/resultados'))return [{numeroItem:1,situacaoCompraItemResultadoId:1,valorUnitarioHomologado:n*10,quantidadeHomologada:2,dataResultado:day(),sequencialResultado:1}];if(path.includes('/api/consulta/'))return {numeroControlePNCP:control(n),unidadeOrgao:{ufSigla:'RN'},orgaoEntidade:{razaoSocial:'Órgão QA'}};throw Error(path)};
+ const p=new URLSearchParams({mode:'auto',kind:'edital',description:'Pneu 100',unit:'UN',uf:'RN'}),first=await priceQuery(42,p,mock);assert.equal(first.rows.length,1);assert.equal(first.next_cursor,106);
+ p.set('cursor',String(first.next_cursor));p.set('limit','2');p.set('exclude',first.rows[0].process);const second=await priceQuery(42,p,mock);assert.equal(second.complete,true);assert.deepEqual(second.rows.map(r=>r.price),[70,80]);assert.deepEqual(visited,[1,2,3,4,5,6,7,8]);
+});

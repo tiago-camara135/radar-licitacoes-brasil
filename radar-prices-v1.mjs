@@ -65,34 +65,45 @@ async function objectSearch(p,get,page,uf){
 }
 // Bounded, on-demand discovery; only signed official rows from distinct PNCP purchases.
 export async function autoPriceQuery(uid,p,get=official){
- const description=clean(p.get('description'),600),requestedUnit=clean(p.get('unit'),100),q=clean(p.get('q')||description,180),kind=p.get('kind')||'all',uf=clean(p.get('uf'),2).toUpperCase();
+ const description=clean(p.get('description'),4000),requestedUnit=clean(p.get('unit'),100),q=clean(p.get('q')||description,180),kind=p.get('kind')||'all',uf=clean(p.get('uf'),2).toUpperCase();
  if(description.length<3||q.length<3||!requestedUnit||!['all','ata','edital','contrato'].includes(kind)||uf&&!/^[A-Z]{2}$/.test(uf))throw bad('Informe especificação, unidade e fonte válidas.');
- const terms=words(description),compatible=r=>{const candidate=new Set(words(r.description));return terms.length>0&&terms.every(w=>candidate.has(w))&&unit(r.unit)===unit(requestedUnit)};
+ const terms=words(description),matches=r=>{const candidate=new Set(words(r.description));return terms.length>0&&terms.every(w=>candidate.has(w))};
+ const compatible=r=>matches(r)&&unit(r.unit)===unit(requestedUnit);
  const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+43000;
- const rows=[],seen=new Set(),attempted=new Set();let failures=0,documents=0,coverageMore=false,successfulSearches=0;
+ const limit=int(p.get('limit')||3,1,3),cursor=int(p.get('cursor')||100,100,10059),startPage=Math.floor(cursor/100),startIndex=cursor%100;
+ const rows=[],seen=new Set(clean(p.get('exclude'),500).split(',').filter(Boolean)),attempted=new Set();let failures=0,documents=0,successfulSearches=0,nextCursor=null;
  const run=opts=>priceQuery(uid,new URLSearchParams(opts),get);
- for(let page=1;page<=2&&rows.length<3&&documents<6&&Date.now()<deadline;page++){
-  let d;try{d=await run({mode:'object',q,kind,uf,page:String(page)});successfulSearches++;failures+=(d.failed||[]).length;coverageMore=!!d.has_more}catch{failures++;break}
-  for(const doc of d.rows){
-   if(rows.length>=3||documents>=6||Date.now()>=deadline)break;
-   if(!doc.control||doc.cancelled||attempted.has(doc.control))continue;
+ outer:for(let page=startPage;page<=Math.min(100,startPage+1)&&rows.length<limit;page++){
+  let d;try{d=await run({mode:'object',q,kind,uf,page:String(page)});successfulSearches++;failures+=(d.failed||[]).length}catch{failures++;break}
+  // Interleave document types to avoid exhausting the initial budget on only one source.
+  const groups=['edital','ata','contrato'].map(k=>d.rows.filter(r=>r.kind===k)),docs=[];for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++)for(const g of groups)if(g[i])docs.push(g[i]);
+  for(let i=page===startPage?startIndex:0;i<docs.length;i++){
+   if(rows.length>=limit||documents>=6||Date.now()>=deadline){nextCursor=page*100+i;break outer}
+   const doc=docs[i];if(!doc.control||doc.cancelled||attempted.has(doc.control))continue;
+   let purchase;try{purchase=control(doc.control).purchase}catch{continue}if(seen.has('pncp:'+purchase))continue;
    attempted.add(doc.control);documents++;
    try{
     const isAta=doc.kind==='ata',mode=isAta?'ata-items':'items';
-    const items=await run({mode,control:doc.control,page:'1'});
-    const candidates=items.rows.filter(r=>{const tokenSet=new Set(words(r.description));return terms.every(w=>tokenSet.has(w))&&(isAta||unit(r.unit)===unit(requestedUnit))}).slice(0,2);
-    for(const candidate of candidates){
-     if(Date.now()>=deadline)break;
-     const found=await run({mode:isAta?'ata-prices':'pncp-price',control:doc.control,item:String(candidate.item),page:'1',uf});
-     const r=found.rows.find(r=>r.token&&r.process&&!seen.has(r.process)&&compatible(r)&&positive(r.price)&&r.date&&r.date>=cutoff&&r.date<=now&&!r.validity?.cancelled);
-     if(r){seen.add(r.process);rows.push(r);break}
+    for(let itemPage=1;itemPage<=2&&Date.now()<deadline;itemPage++){
+     const items=await run({mode,control:doc.control,page:String(itemPage)});
+     const candidates=items.rows.filter(r=>matches(r)&&(isAta||unit(r.unit)===unit(requestedUnit))).slice(0,2);
+     for(const candidate of candidates){
+      if(Date.now()>=deadline)break;
+      const found=await run({mode:isAta?'ata-prices':'pncp-price',control:doc.control,item:String(candidate.item),page:String(isAta?itemPage:1),uf});
+      const r=found.rows.find(r=>r.token&&r.process&&!seen.has(r.process)&&compatible(r)&&positive(r.price)&&r.date&&r.date>=cutoff&&r.date<=now&&!r.validity?.cancelled);
+      if(r){seen.add(r.process);rows.push(r);break}
+     }
+     if(seen.has('pncp:'+purchase)||!items.has_more)break;
     }
    }catch{failures++}
   }
-  if(!d.has_more)break;
+  if(rows.length>=limit||!d.has_more||page===100)break;
+  nextCursor=(page+1)*100;
+  if(documents>=6||Date.now()>=deadline||page===startPage+1)break;
+  nextCursor=null;
  }
  if(!successfulSearches)throw Object.assign(new Error('Pesquisa oficial indisponível.'),{status:503});
- return {mode:'auto',rows,complete:rows.length===3,documents,failures,coverage_partial:true,has_more:coverageMore,method:'Busca por objeto no índice PNCP, conferência de itens e preços oficiais homologados ou registrados; unidade e termos da especificação coincidentes; uma referência por compra; janela de 12 meses.',warning:rows.length===3?'Três referências preliminares encontradas. Revise a equivalência técnica e comercial antes de confirmar.':'Amostra insuficiente no recorte consultado. Refine o objeto ou complemente manualmente; nenhum preço foi inventado.'};
+ return {mode:'auto',rows,complete:rows.length===limit,documents,failures,coverage_partial:true,has_more:nextCursor!==null,next_cursor:nextCursor,method:'Pesquisa no índice PNCP e conferência de itens homologados ou registrados. Termos técnicos e unidade coincidentes, uma referência por contratação, janela de 12 meses. Valores nominais, sujeitos à análise de comparabilidade.',warning:rows.length===limit?'Referências preliminares encontradas. Revise a equivalência técnica e comercial.':'Amostra insuficiente no recorte consultado. Continue a pesquisa em novos documentos ou complemente manualmente; nenhum preço foi inventado.'};
 }
 export async function priceQuery(uid,p,get=official){
  const mode=p.get('mode')||'search',page=int(p.get('page')||1,1,100),uf=clean(p.get('uf'),2).toUpperCase();if(uf&&!/^[A-Z]{2}$/.test(uf))throw bad('UF inválida.');
@@ -163,11 +174,11 @@ export async function priceQuery(uid,p,get=official){
 }
 export function buildPriceReport(uid,body,{preview=false}={}){
  const object=clean(body?.object,600)||(preview?'Objeto não informado':''),agency=clean(body?.agency,250)||(preview?'Órgão não informado':''),responsible=clean(body?.responsible,200)||(preview?'Responsável não informado':''),notes=clean(body?.notes,2000),method=body?.method;
- if(!object||!agency||!responsible||!['median','mean','min'].includes(method)||(!preview&&body?.confirmed!==true)||!Array.isArray(body.items)||!body.items.length||body.items.length>30)throw bad('Informe órgão, responsável, objeto, método e confirme a análise de comparabilidade (até 30 itens).');
+ if(!object||!agency||!responsible||!['median','mean','min'].includes(method)||(!preview&&body?.confirmed!==true)||!Array.isArray(body.items)||!body.items.length||body.items.length>60)throw bad('Informe órgão, responsável, objeto, método e confirme a análise de comparabilidade (até 60 itens).');
  if(body.items.reduce((n,i)=>n+(Array.isArray(i?.tokens)?i.tokens.length:0),0)>200)throw bad('Limite de 200 referências por relatório.');
  const asOf=today(),cut=new Date(asOf+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10);
  const items=body.items.map((it,i)=>{
-  const description=clean(it.description,600),u=clean(it.unit,100),quantity=positive(it.quantity);
+  const description=clean(it.description,4000),u=clean(it.unit,100),quantity=positive(it.quantity);
   if(!description||!u||!quantity||quantity>1e9||!Array.isArray(it.tokens)||it.tokens.length>30)throw bad('Dados inválidos no item '+(i+1)+'.');
   const refs=it.tokens.map(t=>unpack(uid,t));const processes=new Set(),unique=new Set();
   for(const r of refs){if(unique.has(r.key)||processes.has(r.process))throw bad('Use somente uma referência por contratação no item '+(i+1)+'.');unique.add(r.key);processes.add(r.process);
@@ -179,6 +190,7 @@ export function buildPriceReport(uid,body,{preview=false}={}){
   const estimate=ready&&!preview?({median,mean,min:values[0]})[method]:null;
   return {number:i+1,description,unit:u,quantity,notes:clean(it.notes,500),analysis:criticalStats(values),refs,count:n,min:n?values[0]:null,max:n?values[n-1]:null,mean,median,estimate,total:estimate===null?null:Math.round((estimate*quantity+Number.EPSILON)*100)/100,ready}
  });
- return {object,agency,responsible,notes,method,date:asOf,generated_at:new Date().toISOString(),items,ready:items.every(i=>i.ready),total:!preview&&items.every(i=>i.ready)?items.reduce((s,i)=>s+i.total,0):null,preview,warning:(preview?'PRÉVIA PARA CONFERÊNCIA — comparabilidade não confirmada; sem valor estimado oficial. ':'')+'Pesquisa preliminar. Valores nominais de fontes oficiais; não houve correção monetária automática. Responsável deve conferir especificação, unidade, escala, local, condições, alterações da ata, duplicidades entre fontes, excluir discrepâncias justificadamente e observar regulamento aplicável. Não substitui análise administrativa.'};
+ const access=items.flatMap(i=>i.refs.map(r=>r.accessed_at)).filter(v=>typeof v==='string'&&Number.isFinite(Date.parse(v))).sort();
+ return {object,agency,responsible,notes,agencyCnpj:clean(body?.agencyCnpj,30),department:clean(body?.department,150),phone:clean(body?.phone,40),method,date:asOf,generated_at:new Date().toISOString(),search_start:access[0]||null,search_end:access.at(-1)||null,items,ready:items.every(i=>i.ready),total:!preview&&items.every(i=>i.ready)?items.reduce((s,i)=>s+i.total,0):null,preview,warning:(preview?'PRÉVIA PARA CONFERÊNCIA — comparabilidade não confirmada; sem valor estimado oficial. ':'')+'Pesquisa preliminar. Valores nominais de fontes oficiais; não houve correção monetária automática. Responsável deve conferir especificação, unidade, escala, local, condições, alterações da ata, duplicidades entre fontes, excluir discrepâncias justificadamente e observar regulamento aplicável. Não substitui análise administrativa.'};
 }
 export const __priceTest={unit,control,pack,unpack};
