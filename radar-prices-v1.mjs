@@ -95,7 +95,7 @@ export async function autoPriceQuery(uid,p,get=official){
     for(let itemPage=1;itemPage<=2&&Date.now()<deadline;itemPage++){
      const items=await run({mode,control:doc.control,page:String(itemPage)});
      const candidates=items.rows.filter(r=>matches(r)&&(isAta||unit(r.unit)===unit(requestedUnit))).slice(0,2);
-     for(const candidate of candidates){if(candidate.catalog&&candidate.type){addCode(candidate.catalog,candidate.type);await tryCatalog(candidate.catalog,candidate.type);if(catalogRows.length>=limit)break outer}}
+     for(const candidate of items.rows.filter(r=>matches(r)&&r.catalog&&r.type).slice(0,2)){addCode(candidate.catalog,candidate.type);await tryCatalog(candidate.catalog,candidate.type);if(catalogRows.length>=limit)break outer}
      for(const candidate of candidates){
       if(Date.now()>=deadline)break;
       const found=await run({mode:isAta?'ata-prices':'pncp-price',control:doc.control,item:String(candidate.item),page:String(isAta?itemPage:1),uf});
