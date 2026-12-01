@@ -122,3 +122,20 @@ test('automatic search resumes at next page position instead of repeating previo
  const p=new URLSearchParams({mode:'auto',kind:'edital',description:'Pneu 100',unit:'UN',uf:'RN'}),first=await priceQuery(42,p,mock);assert.equal(first.rows.length,1);assert.equal(first.next_cursor,106);
  p.set('cursor',String(first.next_cursor));p.set('limit','2');p.set('exclude',first.rows[0].process);const second=await priceQuery(42,p,mock);assert.equal(second.complete,true);assert.deepEqual(second.rows.map(r=>r.price),[70,80]);assert.deepEqual(visited,[1,2,3,4,5,6,7,8]);
 });
+
+const liveShapeRows=()=>[1,2,3,4,5].map((n)=>({codigoItemCatalogo:458904,idCompra:8035805000212026+n,idCompraItem:String(8035805000212026+n).padStart(17,'0')+'00001',descricaoDetalhadaItem:n===4?'Arroz tipo 2':'Arroz tipo 1',nomeUnidadeFornecimento:n===5?'EMBALAGEM':'QUILOGRAMA',capacidadeUnidadeFornecimento:n===5?5:0,precoUnitario:4+n/100,quantidade:100,dataResultado:day(),percentualMaiorDesconto:0,nomeUasg:'Órgão QA '+n}));
+test('automatic catalog prices use precise item IDs, distinct purchases and matching units',async()=>{
+ const mock=async url=>{assert.match(url,/modulo-pesquisa-preco/);return {resultado:liveShapeRows(),totalRegistros:5}};
+ const p=new URLSearchParams({mode:'auto',description:'Arroz tipo 1',unit:'KG',code:'458904',type:'material',kind:'all'});const r=await priceQuery(42,p,mock);
+ assert.equal(r.complete,true);assert.equal(r.source_group,'compras');assert.equal(r.catalog.code,'458904');assert.equal(new Set(r.rows.map(x=>x.process)).size,3);assert.deepEqual(r.rows.map(x=>x.price),[4.01,4.02,4.03]);
+ assert.equal(buildPriceReport(42,{...body(r.rows.map(x=>x.token),'KG'),items:[{description:'Arroz tipo 1',unit:'KG',quantity:100,tokens:r.rows.map(x=>x.token)}]}).ready,true);
+});
+test('automatic discovery uses PNCP item catalog even without a matching source unit',async()=>{
+ const year=new Date().getUTCFullYear(),id='12345678000199-1-000001/'+year;
+ const calls=[];const mock=async url=>{const u=new URL(url);calls.push(u.pathname);if(u.pathname==='/api/search/')return {items:u.searchParams.get('tipos_documento')==='edital'?[{document_type:'edital',numero_controle_pncp:id,description:'Arroz tipo 1'}]:[],total:1};if(u.pathname.endsWith('/itens'))return [{numeroItem:1,descricao:'Arroz tipo 1',unidadeMedida:'EMBALAGEM',catalogoCodigoItem:458904,materialOuServico:'M'}];if(u.pathname.includes('/modulo-pesquisa-preco/'))return {resultado:liveShapeRows(),totalRegistros:5};throw Error('unexpected '+url)};
+ const d=await priceQuery(42,new URLSearchParams({mode:'auto',description:'Arroz tipo 1',unit:'KG'}),mock);assert.equal(d.complete,true);assert.equal(d.source_group,'compras');assert.ok(calls.some(x=>x.includes('modulo-pesquisa-preco')));
+});
+test('catalog pagination excludes already collected purchases without mixing source families',async()=>{
+ const first=liveShapeRows()[0],p=new URLSearchParams({mode:'auto',description:'Arroz tipo 1',unit:'KG',code:'458904',type:'material',source_lock:'compras',limit:'2',catalog_page:'2',exclude:'compras:'+first.idCompraItem.slice(0,-5)});
+ const d=await priceQuery(42,p,async url=>{assert.equal(new URL(url).searchParams.get('pagina'),'2');return {resultado:liveShapeRows(),totalRegistros:105}});assert.equal(d.complete,true);assert.deepEqual(d.rows.map(r=>r.price),[4.02,4.03]);assert.equal(d.next_catalog_page,3);
+});
