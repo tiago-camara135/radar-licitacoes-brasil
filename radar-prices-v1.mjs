@@ -6,7 +6,7 @@ const SECRET=randomBytes(32);
 const bad=m=>Object.assign(new Error(m),{status:400});
 const clean=(v,n=500)=>String(v??'').trim().slice(0,n);
 const fold=v=>clean(v,2000).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
-const unit=v=>{const n=fold(v);return ({kg:'kg',quilo:'kg',quilograma:'kg',un:'un',und:'un',unidade:'un',l:'l',litro:'l'})[n]||n};
+const unit=v=>{const n=fold(v).replace(/(\d)[,.](\d+)/g,(_,a,b)=>a+'.'+b.replace(/0+$/,'')).replace(/(\d)\.(?=\s|$)/g,'$1');return ({kg:'kg',quilo:'kg',quilograma:'kg',un:'un',und:'un',unidade:'un',l:'l',litro:'l'})[n]||n};
 const positive=v=>v!==null&&v!==''&&Number.isFinite(Number(v))&&Number(v)>0?Number(v):null;
 const date=v=>/^\d{4}-\d{2}-\d{2}/.test(String(v||''))?String(v).slice(0,10):null;
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -14,7 +14,8 @@ const list=b=>Array.isArray(b)?b:Array.isArray(b?.data)?b.data:Array.isArray(b?.
 const pncp='https://pncp.gov.br/api/pncp/v1/orgaos/';
 const compras='https://dadosabertos.compras.gov.br';
 const federalTransport=createPncpTransport({spacing:350,maxConcurrent:2,maxRetries:1,timeoutMs:7000,cacheMs:90000,acceptBody:b=>b&&typeof b==='object'});
-const official=async url=>(await (new URL(url).hostname==='dadosabertos.compras.gov.br'?federalTransport:transport).get(url)).body;
+const catalogueHintsTransport=createPncpTransport({spacing:1000,maxConcurrent:1,maxRetries:0,timeoutMs:6500,cacheMs:120000,acceptBody:b=>b&&typeof b==='object'});
+const official=async url=>{const host=new URL(url).hostname;return (await (host==='dadosabertos.compras.gov.br'?federalTransport:host==='catmat.com.br'?catalogueHintsTransport:transport).get(url)).body};
 function checkedList(body){const a=list(body);if(!a)throw Object.assign(new Error('Resposta oficial sem lista reconhecida.'),{status:503});return a}
 function int(v,min=1,max=999999999){const n=Number(v);if(!Number.isInteger(n)||n<min||n>max)throw bad('Identificador ou página inválida.');return n}
 function control(v){const s=clean(v,80),m=s.match(/^(\d{14})-1-(\d{1,9})\/(\d{4})(?:-(\d{1,9}))?$/);if(!m)throw bad('Informe o número de controle PNCP de uma compra ou ata.');return {cnpj:m[1],seq:int(m[2]),year:int(m[3],2000,2100),ata:m[4]?int(m[4]):null,purchase:m[1]+'-1-'+String(Number(m[2])).padStart(6,'0')+'/'+m[3],id:s}}
@@ -142,6 +143,17 @@ async function contractItemPrices(uid,id,get,term='',requestedUnit='',uf=''){
  }
  return {mode:'contract-prices',rows,source,warning:'Preço unitário do item contratado; a unidade foi conferida no item da compra de origem. Confirme sua correspondência no instrumento.'};
 }
+// Direct ARP item search: the list is already an official instrument-level price source.
+async function directRegisteredPrice(uid,z,source,get){
+ if(z.itemExcluido!==false||z.dataHoraExclusao||Number(z.classificacaoFornecedor)!==1||Number(z.percentualMaiorDesconto||0)!==0||!positive(z.valorUnitario)||!positive(z.quantidadeHomologadaVencedor)||!date(z.dataAssinatura))return null;
+ let c;try{c=control(z.numeroControlePncpAta);if(!c.ata||z.numeroControlePncpCompra&&z.numeroControlePncpCompra!==c.purchase)return null}catch{return null}
+ const item=Number(z.numeroItem);if(!Number.isInteger(item)||item<1||!clean(z.descricaoItem))return null;
+ const [doc,raw]=await Promise.all([get(base(c)+'/atas/'+c.ata),get(base(c)+'/itens/'+item)]);
+ if(doc?.numeroControlePNCP!==c.id||doc.cancelado===true||doc.dataCancelamento||date(doc.dataAssinatura)&&date(doc.dataAssinatura)!==date(z.dataAssinatura)||Number(raw?.numeroItem)!==item||!clean(raw.unidadeMedida)||!compatibleDescription(z.descricaoItem,raw.descricao)||z.codigoItem&&raw.catalogoCodigoItem&&String(z.codigoItem)!==String(raw.catalogoCodigoItem))return null;
+ const price=positive(z.valorUnitario),quantity=positive(z.quantidadeHomologadaVencedor),total=positive(z.valorTotal);
+ if(total&&Math.abs(total-price*quantity)>Math.max(.05,total*.001))return null;
+ return priceRow(uid,sourceRow({key:'ata:'+c.id+':'+item,process:'pncp:'+c.purchase,source:'Compras.gov.br — item de ata registrada',instrument_kind:'ata',instrument_id:c.id,instrument_url:links(c).ata_url,unit_source:'Unidade conferida no mesmo item da compra vinculada; sem conversão de embalagem.',description:clean(z.descricaoItem,1200),linked_description:clean(raw.descricao,1200),unit:clean(raw.unidadeMedida,100),price,quantity,date:date(z.dataAssinatura),org:clean(doc.orgaoEntidade?.razaoSocial||z.nomeUnidadeGerenciadora,250),uf:clean(doc.unidadeOrgao?.ufSigla,2),municipality:clean(doc.unidadeOrgao?.municipioNome,120),supplier:clean(z.niFornecedor,20).replace(/\D/g,'').length===14?clean(z.nomeRazaoSocialFornecedor,200):'',catalog:clean(z.codigoItem,30),item:String(item),reference:c.id+' / item '+item,url:source,ata_url:links(c).ata_url,regime:'SRP',validity:{begin:date(doc.dataVigenciaInicio||doc.vigenciaInicio||z.dataVigenciaInicial),end:date(doc.dataVigenciaFim||doc.vigenciaFim||z.dataVigenciaFinal),cancelled:false}}));
+}
 export async function instrumentBasket(uid,p,get=official){
  const description=clean(p.get('description'),4000),u=clean(p.get('unit'),100),q=clean(p.get('q')||description,180),kind=p.get('kind')||'all',uf=clean(p.get('uf'),2).toUpperCase();
  if(description.length<3||!u||!['all','ata','contrato'].includes(kind)||uf&&!/^[A-Z]{2}$/.test(uf))throw bad('Informe item, unidade e tipo de instrumento.');
@@ -150,6 +162,18 @@ export async function instrumentBasket(uid,p,get=official){
  const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+35000;
  let documents=0,failures=0,next=null,success=0;const rawGet=get;get=async url=>{const remaining=deadline-Date.now();if(remaining<=0)throw Object.assign(Error('Tempo de pesquisa atingido.'),{status:504});let timer;try{return await Promise.race([rawGet(url),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Fonte demorou a responder.'),{status:504})),remaining)})])}finally{clearTimeout(timer)}};
  const kinds=kind==='all'?['ata','contrato']:[kind];let catalog=/^\d{1,8}$/.test(p.get('code')||'')?{code:p.get('code'),type:p.get('type')==='service'?'service':'material'}:null;
+ const add=r=>{if(!r||rows.length>=limit||!r.token||!r.instrument_id||instruments.has(r.instrument_id)||seen.has(r.process)||!matches(r)||unit(r.unit)!==unit(u)||uf&&r.uf!==uf||!r.date||r.date<cutoff||r.date>now||r.validity?.cancelled)return;instruments.add(r.instrument_id);seen.add(r.process);rows.push(r)};
+ let directChecked=0,directRecords=0,directMore=false;
+ // Exact catalogue text is supported by the API; partial text is not assumed to match.
+ if(!catalog&&kind!=='contrato'&&description.length>20&&page===1){try{const source=compras+'/modulo-material/4_consultarItemMaterial?'+new URLSearchParams({pagina:'1',tamanhoPagina:'10',descricaoItem:description});const b=await get(source),found=checkedList(b).filter(z=>z.statusItem===true&&matches({description:z.descricaoItem})&&/^\d{1,8}$/.test(String(z.codigoItem)));if(found.length===1)catalog={code:String(found[0].codigoItem),type:'material'}}catch{failures++}}
+ const directArp=async()=>{if(!catalog||kind==='contrato'||rows.length>=limit||Date.now()>=deadline-3500)return;const ranges=[Math.min(3,Math.floor((page-1)/2)*2),Math.min(3,Math.floor((page-1)/2)*2+1)];const queries=[...new Set(ranges)].map(i=>{const end=new Date(now+'T00:00:00Z');end.setUTCMonth(end.getUTCMonth()-3*i);const start=new Date(end);start.setUTCMonth(start.getUTCMonth()-3);return compras+'/modulo-arp/2_consultarARPItem?'+new URLSearchParams({pagina:String((page-1)%2+1),tamanhoPagina:'20',codigoItem:catalog.code,dataVigenciaInicialMin:start.toISOString().slice(0,10),dataVigenciaInicialMax:end.toISOString().slice(0,10)})});
+ const responses=await Promise.allSettled(queries.map(async source=>({source,body:await get(source)})));const candidates=[];for(const r of responses){if(r.status!=='fulfilled'){failures++;continue}try{const {source,body}=r.value;const entries=checkedList(body);success++;directRecords+=entries.length;directMore||=Number(body.totalRegistros)>((page-1)%2+1)*20;for(const z of entries){if(String(z.codigoItem)!==catalog.code||!matches({description:z.descricaoItem})||z.itemExcluido!==false||Number(z.classificacaoFornecedor)!==1||!positive(z.valorUnitario)||!date(z.dataAssinatura)||date(z.dataAssinatura)<cutoff||date(z.dataAssinatura)>now||instruments.has(z.numeroControlePncpAta))continue;candidates.push({z,source})}}catch{failures++}}
+ const unique=[...new Map(candidates.map(x=>[x.z.numeroControlePncpAta+':'+x.z.numeroItem,x])).values()];const used=new Set();for(let i=0;i<unique.length&&directChecked<12&&rows.length<limit&&Date.now()<deadline-2000;){const batch=[];while(i<unique.length&&batch.length<2){const x=unique[i++];if(used.has(x.z.numeroControlePncpAta)||instruments.has(x.z.numeroControlePncpAta))continue;used.add(x.z.numeroControlePncpAta);batch.push(x)}if(!batch.length)continue;directChecked+=batch.length;documents+=batch.length;const checked=await Promise.allSettled(batch.map(x=>directRegisteredPrice(uid,x.z,x.source,get)));for(const x of checked){if(x.status==='fulfilled')add(x.value);else failures++}}
+ };
+ const result=()=>({mode:'auto',rows,complete:rows.length===limit,documents,failures,has_more:rows.length<limit&&next!==null,next_cursor:next,catalog,source_group:'pncp',diagnostics:{catalog_records:directRecords,verified_instruments:directChecked},method:'Pesquisa direta de itens registrados pelo CATMAT/CATSER e por objeto, validação de item, unidade, data e instrumento; uma referência por compra e instrumento, últimos 12 meses.',warning:rows.length===limit?'Referências de instrumentos oficiais encontradas. Confira as condições.':'Amostra incompleta no recorte: '+rows.length+' referência(s), '+directRecords+' registro(s) encontrados no catálogo e '+failures+' falha(s) de fonte. Continue em novos documentos.'});
+ // The catalogue route receives first priority instead of the remaining time of object search.
+ if(catalog){await directArp();if(rows.length===limit)return result()}
+
  // Search by catalogue independently of the instrument's generic title.
  const discover=async()=>{if(!catalog)return [];const d=new Date(now+'T00:00:00Z');d.setUTCMonth(d.getUTCMonth()-3*Math.min(3,Math.floor((page-1)/2)));const end=d.toISOString().slice(0,10);d.setUTCMonth(d.getUTCMonth()-3);const start=d.toISOString().slice(0,10),out=[];
   if(kind!=='contrato'){try{const url=compras+'/modulo-arp/2_consultarARPItem?'+new URLSearchParams({pagina:String((page-1)%2+1),tamanhoPagina:'20',codigoItem:catalog.code,dataVigenciaInicialMin:start,dataVigenciaInicialMax:end});const body=await get(url);for(const z of checkedList(body)){if(String(z.codigoItem)!==catalog.code||!matches({description:z.descricaoItem})||z.itemExcluido!==false||!positive(z.valorUnitario))continue;try{const a=control(z.numeroControlePncpAta);if(a.ata)out.push({id:a.id,control:a.id,kind:'ata',published:date(z.dataAssinatura)})}catch{}}}catch{failures++}}
@@ -158,11 +182,11 @@ export async function instrumentBasket(uid,p,get=official){
   return out;
  };
  // Keep the item catalogue discovery independent of the ordinary PNCP result page.
- const settled=await Promise.allSettled(kinds.map(k=>objectSearch(new URLSearchParams({q,kind:k}),get,page,uf)));
+ const searchQ=q===description.slice(0,180)&&words(q).length>4?words(q).slice(0,3).join(' '):q;const settled=await Promise.allSettled(kinds.map(k=>objectSearch(new URLSearchParams({q:searchQ,kind:k}),get,page,uf)));
  const groups=settled.map(s=>s.status==='fulfilled'?(success++,s.value.rows.sort((a,b)=>String(b.published||'').localeCompare(String(a.published||'')))):(failures++,[]));
  if(!success&&!catalog)throw Object.assign(Error('Fontes oficiais indisponíveis.'),{status:503});
  const docs=[];for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++)for(const g of groups)if(g[i])docs.push(g[i]);
- const add=r=>{if(rows.length>=limit||!r.token||!r.instrument_id||instruments.has(r.instrument_id)||seen.has(r.process)||!matches(r)||unit(r.unit)!==unit(u)||!r.date||r.date<cutoff||r.date>now||r.validity?.cancelled)return;instruments.add(r.instrument_id);seen.add(r.process);rows.push(r)};
+ 
  for(let i=offset;i<docs.length;i++){
   if(rows.length>=limit||documents>=6||Date.now()>=deadline){next=page*100+i;break}
   const doc=docs[i];if(doc.cancelled||doc.kind==='ata'&&!doc.control||instruments.has(doc.id))continue;documents++;
@@ -171,13 +195,24 @@ export async function instrumentBasket(uid,p,get=official){
    else {const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(!catalog&&/^\d{1,8}$/.test(String(item.catalog||''))&&['material','service'].includes(item.type))catalog={code:String(item.catalog),type:item.type};if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}
   }catch{failures++}
  }
+ if(rows.length<limit&&catalog&&directRecords===0&&directChecked===0&&Date.now()<deadline-5000)await directArp();
  if(rows.length<limit&&catalog&&Date.now()<deadline-5000){const extraDocs=await discover();for(const doc of [...new Map(extraDocs.map(x=>[x.id,x])).values()]){if(rows.length>=limit||documents>=9||Date.now()>=deadline)break;if(instruments.has(doc.id)||docs.some(x=>x.id===doc.id))continue;documents++;try{if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}else{const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}}catch{failures++}}}
- if(next===null&&rows.length<limit&&page<100&&(settled.some(s=>s.status==='fulfilled'&&s.value.has_more)||catalog&&page<8))next=(page+1)*100;
- return {mode:'auto',rows,complete:rows.length===limit,documents,failures,has_more:next!==null,next_cursor:next,catalog,source_group:'pncp',method:'Busca por objeto e catálogo disponível; itens efetivamente registrados em atas ou contratados; validação de instrumento, item, especificação, unidade e data; uma referência por compra e instrumento, últimos 12 meses.',warning:rows.length===limit?'Três preços de instrumentos oficiais encontrados. Confira as condições.':'Não foram encontrados três preços de instrumentos verificáveis neste recorte. Continue a pesquisa; valores homologados não substituem preços contratuais.'};
+ if(rows.length<limit&&catalog&&page<8&&Date.now()>=deadline-3000)next=(page+1)*100;
+ if(next===null&&rows.length<limit&&page<100&&(settled.some(s=>s.status==='fulfilled'&&s.value.has_more)||catalog&&(directMore||page<8)))next=(page+1)*100;
+ return result();
 }
 export async function priceQuery(uid,p,get=official){
  const mode=p.get('mode')||'search',page=int(p.get('page')||1,1,100),uf=clean(p.get('uf'),2).toUpperCase();if(uf&&!/^[A-Z]{2}$/.test(uf))throw bad('UF inválida.');
  if(mode==='auto')return p.get('evidence')==='instrument'?instrumentBasket(uid,p,get):autoPriceQuery(uid,p,get);
+ if(mode==='catalog-suggest'){
+  const q=clean(p.get('q'),180);if(q.length<3)throw bad('Informe a descrição do material.');const source='https://catmat.com.br/api/v1/search?'+new URLSearchParams({q,size:'20'});
+  const b=await get(source);if(!Array.isArray(b?.hits))throw Object.assign(Error('Busca textual de catálogo indisponível.'),{status:503});
+  const terms=words(q),hits=b.hits.filter(z=>/^\d{1,8}$/.test(String(z.codigo_item))&&terms.every(w=>new Set(words(z.descricao_item)).has(w)));
+  const codes=[...new Set(hits.map(z=>String(z.codigo_item)))].slice(0,6);
+  const verified=await Promise.allSettled(codes.map(async code=>{const url=compras+'/modulo-material/4_consultarItemMaterial?'+new URLSearchParams({pagina:'1',tamanhoPagina:'10',codigoItem:code});const entries=checkedList(await get(url));const row=entries.find(z=>String(z.codigoItem)===code&&z.statusItem===true&&terms.every(w=>new Set(words(z.descricaoItem)).has(w)));return row?{code,type:'material',description:clean(row.descricaoItem,1200),url}:null}));
+  return {mode,rows:verified.filter(x=>x.status==='fulfilled'&&x.value).map(x=>x.value),warning:'Sugestões de código conferidas no catálogo oficial. Escolha a especificação correspondente; nenhuma cotação foi atribuída automaticamente.'};
+ }
+
  if(mode==='contract-prices')return contractItemPrices(uid,p.get('instrument'),get,clean(p.get('term'),180),clean(p.get('unit'),100),uf);
  if(mode==='smart'){
   const terms=smartTerms(p.get('q'));if(!terms.length)throw bad('Digite pelo menos três caracteres.');
