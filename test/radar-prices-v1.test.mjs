@@ -158,3 +158,10 @@ test('contract item with incompatible unit or missing signature never becomes a 
  const mock=async url=>url.includes('consultarContratosItem_Id')?{resultado:[{numeroControlePncpContrato:id,numeroControlePncpCompra:purchase,contratoExcluido:false,contratoItemExcluido:false,numeroItem:'1',descricaoIitem:'Arroz tipo 1',valorUnitarioItem:8,quantidadeItem:5}]}:url.endsWith('/itens/1')?{numeroItem:1,descricao:'Arroz tipo 1',unidadeMedida:'PACOTE'}:{numeroControlePNCP:id,numeroControlePncpCompra:purchase};
  const r=await priceQuery(42,new URLSearchParams({mode:'contract-prices',instrument:id,term:'arroz',unit:'KG'}),mock);assert.equal(r.rows.length,0);
 });
+
+test('catalogue discovery retrieves ata instrument despite generic titles',async()=>{
+ const year=new Date().getUTCFullYear(),cnpj='12345678000199',id=cnpj+'-1-000001/'+year+'-000001';
+ const row={numeroControlePncpAta:id,numeroItem:'1',itemExcluido:false,classificacaoFornecedor:'1',descricaoItem:'Arroz tipo 1',codigoItem:458904,tipoItem:'Material',valorUnitario:4.55,quantidadeHomologadaVencedor:100,dataAssinatura:day()};
+ const calls=[];const mock=async url=>{calls.push(url);const u=new URL(url);if(u.pathname==='/api/search/')return {total:0,items:[]};if(u.pathname.endsWith('/2_consultarARPItem')){assert.equal(u.searchParams.get('codigoItem'),'458904');assert.ok(u.searchParams.get('dataVigenciaInicialMin'));return {resultado:[row]}}if(u.pathname.includes('consultarARPItem_Id'))return {resultado:[row]};if(u.pathname.endsWith('/atas/1'))return {numeroControlePNCP:id,cancelado:false};if(u.pathname.endsWith('/itens/1'))return {numeroItem:1,descricao:'Arroz tipo 1',unidadeMedida:'KG',catalogoCodigoItem:458904};throw Error('unexpected '+url)};
+ const d=await priceQuery(42,new URLSearchParams({mode:'auto',evidence:'instrument',kind:'ata',description:'Arroz tipo 1',unit:'KG',code:'458904',type:'material',limit:'1'}),mock);assert.equal(d.complete,true);assert.equal(d.rows[0].price,4.55);assert.equal(d.rows[0].instrument_id,id);assert.ok(calls.some(u=>u.includes('2_consultarARPItem?')));
+});
