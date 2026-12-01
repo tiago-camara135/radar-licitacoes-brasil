@@ -116,9 +116,58 @@ export async function autoPriceQuery(uid,p,get=official){
  const useCatalog=sourceLock==='compras'||sourceLock!=='pncp'&&catalogRows.length>0&&catalogRows.length>=rows.length;const result=useCatalog?catalogRows:rows;const picked=useCatalog&&knownCodes.find(x=>catalogRows.some(r=>r.catalog===x.code));
  return {mode:'auto',rows:result,complete:result.length===limit,documents,failures,coverage_partial:true,has_more:useCatalog?catalogMore:nextCursor!==null,next_cursor:nextCursor,catalog: picked||null,next_catalog_page:useCatalog&&catalogMore?Number(p.get('catalog_page')||1)+1:null,source_group:useCatalog?'compras':'pncp',method:'Pesquisa em índice PNCP e/ou preços praticados do Compras.gov.br por código CATMAT/CATSER confirmado. Termos técnicos e unidade compatíveis, uma referência por contratação, janela de 12 meses. Cestas automáticas de uma mesma família de fontes para evitar duplicidade entre sistemas. Valores nominais, sujeitos à análise.',warning:result.length===limit?'Referências preliminares encontradas. Revise a equivalência técnica e comercial.':'Amostra insuficiente no recorte consultado. Continue a pesquisa em novos documentos ou complemente manualmente; nenhum preço foi inventado.'};
 }
+// Instrument-first: never relabel an award as an executed contract price.
+function contractControl(v){const m=clean(v,80).match(/^(\d{14})-2-(\d{1,9})\/(\d{4})$/);if(!m)throw bad('Número de contrato PNCP inválido.');return {id:m[1]+'-2-'+String(Number(m[2])).padStart(6,'0')+'/'+m[3],cnpj:m[1],seq:Number(m[2]),year:Number(m[3]),url:'https://pncp.gov.br/app/contratos/'+m[1]+'/'+Number(m[3])+'/'+Number(m[2])}}
+const sameDescription=(a,b)=>{const aa=new Set(words(a)),bb=new Set(words(b));return aa.size>0&&aa.size===bb.size&&[...aa].every(w=>bb.has(w))};
+async function contractItemPrices(uid,id,get,term='',requestedUnit='',uf=''){
+ const cc=contractControl(id),source=compras+'/modulo-contratos/2.1_consultarContratosItem_Id?'+new URLSearchParams({tipo:'numeroControlePncpContrato',codigo:cc.id});
+ const entries=checkedList(await get(source)),rows=[];
+ for(const z of entries){
+  if(z.numeroControlePncpContrato!==cc.id||z.contratoExcluido!==false||z.contratoItemExcluido!==false||z.dataHoraExclusaoContrato||z.dataHoraExclusaoItem||!positive(z.valorUnitarioItem)||!positive(z.quantidadeItem)||!/^\d+$/.test(String(z.numeroItem||'')))continue;
+  const description=clean(z.descricaoIitem||z.descricaoItem,4000);if(!description||term&&!matchTerms(term,description))continue;
+  let linked;try{linked=control(z.numeroControlePncpCompra);if(linked.ata)continue}catch{continue}
+  // Contract item DTO lacks unit: cross-check exact item, description and catalog in purchase.
+  let raw;try{raw=await get(base(linked)+'/itens/'+Number(z.numeroItem))}catch{continue}
+  if(Number(raw?.numeroItem)!==Number(z.numeroItem)||!clean(raw.unidadeMedida)||!sameDescription(description,raw.descricao)||!z.codigoItem||String(z.codigoItem)!==String(raw.catalogoCodigoItem))continue;
+  const u=clean(raw.unidadeMedida,100);if(requestedUnit&&unit(u)!==unit(requestedUnit))continue;
+  // Confirm signed contract identity, not its tender award. Official document dates only.
+  let doc;try{doc=await get('https://pncp.gov.br/api/consulta/v1/orgaos/'+cc.cnpj+'/contratos/'+cc.year+'/'+cc.seq)}catch{continue}
+  if(doc?.numeroControlePNCP!==cc.id||doc.cancelado===true||doc.numeroControlePNCPCompra!==linked.purchase||!date(doc.dataAssinatura))continue;
+  const state=clean(doc.unidadeOrgao?.ufSigla,2);if(uf&&state!==uf)continue;
+  const item=String(z.numeroItem),price=positive(z.valorUnitarioItem),qty=positive(z.quantidadeItem),total=positive(z.valorTotalItem);
+  if(total&&Math.abs(total-price*qty)>Math.max(.05,total*.001))continue;
+  rows.push(priceRow(uid,sourceRow({key:'contrato:'+cc.id+':'+item,process:'pncp:'+linked.purchase,source:'Compras.gov.br — item de contrato assinado',instrument_kind:'contrato',instrument_id:cc.id,instrument_url:cc.url,description,unit:u,unit_source:'Unidade do item '+item+' da compra vinculada, com descrição e código coincidentes; conferir no instrumento assinado.',price,quantity:qty,date:date(doc.dataAssinatura),org:clean(doc.orgaoEntidade?.razaoSocial||z.nomeOrgao,250),uf:state,municipality:clean(doc.unidadeOrgao?.municipioNome,120),supplier:clean(z.niFornecedor,20).replace(/\D/g,'').length===14?clean(z.nomeRazaoSocialFornecedor,200):'',catalog:String(z.codigoItem),item,reference:cc.id+' / item '+item+' / compra '+linked.purchase,url:source,ata_url:null,regime:'Contrato',validity:{begin:date(doc.dataVigenciaInicio),end:date(doc.dataVigenciaFim),cancelled:false}})));
+  if(rows.length>=10)break;
+ }
+ return {mode:'contract-prices',rows,source,warning:'Preço unitário do item contratado; a unidade foi conferida no item da compra de origem. Confirme sua correspondência no instrumento.'};
+}
+export async function instrumentBasket(uid,p,get=official){
+ const description=clean(p.get('description'),4000),u=clean(p.get('unit'),100),q=clean(p.get('q')||description,180),kind=p.get('kind')||'all',uf=clean(p.get('uf'),2).toUpperCase();
+ if(description.length<3||!u||!['all','ata','contrato'].includes(kind)||uf&&!/^[A-Z]{2}$/.test(uf))throw bad('Informe item, unidade e tipo de instrumento.');
+ const terms=words(description),matches=r=>{const s=new Set(words(r.description));return terms.length>0&&terms.every(w=>s.has(w))};
+ const limit=int(p.get('limit')||3,1,3),cursor=int(p.get('cursor')||100,100,10059),page=Math.floor(cursor/100),offset=cursor%100,seen=new Set(clean(p.get('exclude'),500).split(',').filter(Boolean)),instruments=new Set(clean(p.get('exclude_instruments'),500).split(',').filter(Boolean)),rows=[];
+ const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+35000;
+ let documents=0,failures=0,next=null,success=0;
+ const kinds=kind==='all'?['ata','contrato']:[kind],settled=await Promise.allSettled(kinds.map(k=>objectSearch(new URLSearchParams({q,kind:k}),get,page,uf)));
+ const groups=settled.map(s=>s.status==='fulfilled'?(success++,s.value.rows.sort((a,b)=>String(b.published||'').localeCompare(String(a.published||'')))):(failures++,[]));
+ if(!success)throw Object.assign(Error('Fontes oficiais indisponíveis.'),{status:503});
+ const docs=[];for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++)for(const g of groups)if(g[i])docs.push(g[i]);
+ const add=r=>{if(rows.length>=limit||!r.token||!r.instrument_id||instruments.has(r.instrument_id)||seen.has(r.process)||!matches(r)||unit(r.unit)!==unit(u)||!r.date||r.date<cutoff||r.date>now||r.validity?.cancelled)return;instruments.add(r.instrument_id);seen.add(r.process);rows.push(r)};
+ for(let i=offset;i<docs.length;i++){
+  if(rows.length>=limit||documents>=6||Date.now()>=deadline){next=page*100+i;break}
+  const doc=docs[i];if(doc.cancelled||!doc.control||instruments.has(doc.id))continue;documents++;
+  try{
+   if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}
+   else {const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}
+  }catch{failures++}
+ }
+ if(next===null&&rows.length<limit&&page<100&&settled.some(s=>s.status==='fulfilled'&&s.value.has_more))next=(page+1)*100;
+ return {mode:'auto',rows,complete:rows.length===limit,documents,failures,has_more:next!==null,next_cursor:next,source_group:'pncp',method:'Itens efetivamente registrados em atas ou contratados; validação de instrumento, item, especificação, unidade e data; uma referência por compra e instrumento, últimos 12 meses.',warning:rows.length===limit?'Três preços de instrumentos oficiais encontrados. Confira as condições.':'Não foram encontrados três preços de instrumentos verificáveis neste recorte. Continue a pesquisa; valores homologados não substituem preços contratuais.'};
+}
 export async function priceQuery(uid,p,get=official){
  const mode=p.get('mode')||'search',page=int(p.get('page')||1,1,100),uf=clean(p.get('uf'),2).toUpperCase();if(uf&&!/^[A-Z]{2}$/.test(uf))throw bad('UF inválida.');
- if(mode==='auto')return autoPriceQuery(uid,p,get);
+ if(mode==='auto')return p.get('evidence')==='instrument'?instrumentBasket(uid,p,get):autoPriceQuery(uid,p,get);
+ if(mode==='contract-prices')return contractItemPrices(uid,p.get('instrument'),get,clean(p.get('term'),180),clean(p.get('unit'),100),uf);
  if(mode==='smart'){
   const terms=smartTerms(p.get('q'));if(!terms.length)throw bad('Digite pelo menos três caracteres.');
   const variants=terms.slice(0,2),results=await Promise.allSettled(variants.map(q=>{const next=new URLSearchParams(p);next.set('q',q);return objectSearch(next,get,page,uf)}));
@@ -173,7 +222,7 @@ export async function priceQuery(uid,p,get=official){
   const a=checkedList(await get(u)),doc=await get(b+'/atas/'+c.ata);
   if(doc?.numeroControlePNCP!==c.id)throw Object.assign(new Error('Ata não confirmada pelo PNCP.'),{status:503});
   const item=int(p.get('item')),raw=await get(b+'/itens/'+item);if(Number(raw?.numeroItem)!==item||!clean(raw.unidadeMedida))throw bad('Unidade do item não confirmada no PNCP.');
-  const rows=a.filter(z=>z.numeroControlePncpAta===c.id&&Number(z.numeroItem)===item&&z.itemExcluido===false&&!z.dataHoraExclusao&&Number(z.classificacaoFornecedor)===1&&Number(z.percentualMaiorDesconto||0)===0&&positive(z.valorUnitario)&&positive(z.quantidadeHomologadaVencedor)).map(z=>priceRow(uid,sourceRow({key:'ata:'+c.id+':'+item,process:'pncp:'+c.purchase,source:'Compras.gov.br — item de ata registrada',description:clean(raw.descricao,1200),unit:clean(raw.unidadeMedida,100),price:positive(z.valorUnitario),quantity:positive(z.quantidadeHomologadaVencedor),date:date(z.dataAssinatura),org:clean(doc.orgaoEntidade?.razaoSocial||z.nomeUnidadeGerenciadora,250),uf:clean(doc.unidadeOrgao?.ufSigla,2),supplier:clean(z.niFornecedor,20).replace(/\D/g,'').length===14?clean(z.nomeRazaoSocialFornecedor,200):'',catalog:clean(z.codigoItem,30),item:String(item),reference:c.id+' / item '+item,url:u,ata_url:links(c).ata_url,regime:'SRP',validity:{begin:date(doc.dataVigenciaInicio),end:date(doc.dataVigenciaFim),cancelled:doc.cancelado===true}})));
+  const rows=a.filter(z=>z.numeroControlePncpAta===c.id&&Number(z.numeroItem)===item&&z.itemExcluido===false&&!z.dataHoraExclusao&&Number(z.classificacaoFornecedor)===1&&Number(z.percentualMaiorDesconto||0)===0&&positive(z.valorUnitario)&&positive(z.quantidadeHomologadaVencedor)).map(z=>priceRow(uid,sourceRow({key:'ata:'+c.id+':'+item,process:'pncp:'+c.purchase,source:'Compras.gov.br — item de ata registrada',instrument_kind:'ata',instrument_id:c.id,instrument_url:links(c).ata_url,unit_source:'Unidade do item da compra vinculada; conferir na ata.',description:clean(raw.descricao,1200),unit:clean(raw.unidadeMedida,100),price:positive(z.valorUnitario),quantity:positive(z.quantidadeHomologadaVencedor),date:date(z.dataAssinatura),org:clean(doc.orgaoEntidade?.razaoSocial||z.nomeUnidadeGerenciadora,250),uf:clean(doc.unidadeOrgao?.ufSigla,2),supplier:clean(z.niFornecedor,20).replace(/\D/g,'').length===14?clean(z.nomeRazaoSocialFornecedor,200):'',catalog:clean(z.codigoItem,30),item:String(item),reference:c.id+' / item '+item,url:u,ata_url:links(c).ata_url,regime:'SRP',validity:{begin:date(doc.dataVigenciaInicio),end:date(doc.dataVigenciaFim),cancelled:doc.cancelado===true}})));
   return {mode,rows:rows.filter(z=>!uf||z.uf===uf),page,warning:'Preço registrado vinculado à ata; confira documento, alterações e unidade. Nenhum resultado não significa ausência de ata.'};
  }
  if(mode!=='pncp-price')throw bad('Consulta inválida.');
