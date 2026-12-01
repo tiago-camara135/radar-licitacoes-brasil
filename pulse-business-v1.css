@@ -158,3 +158,19 @@ html[data-theme] #appShell #view-intelligence .mi-manage{margin:8px 0}
 #view-intelligence #pbPrices .rp-download-links:empty{display:none}
 #view-intelligence #pbPrices .rp-report [role=status]:not(:empty){padding:8px 0;font-size:13px;color:var(--pulse-ink);overflow-wrap:anywhere}
 @media(max-width:600px){#view-intelligence #pbPrices .rp-items .pb-fields{grid-template-columns:repeat(2,minmax(0,1fr))}#view-intelligence #pbPrices .rp-items .pb-fields label:first-child{grid-column:1/-1}#view-intelligence #pbPrices .rp-report{padding:12px}}
+
+
+/* Explicitly hide closed disclosure contents even when legacy layouts force display. */
+html[data-theme] #appShell #view-intelligence details:not([open]) > :not(summary){display:none!important}
+html[data-theme] #appShell #view-intelligence details > summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer}
+html[data-theme] #appShell #view-intelligence details > summary::-webkit-details-marker{display:none}
+html[data-theme] #appShell #view-intelligence details > summary::after{content:'+';font-size:18px;line-height:1}
+html[data-theme] #appShell #view-intelligence details[open] > summary::after{content:'−'}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-export-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-export-actions button{white-space:normal;min-height:44px}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-export-actions button:first-child{grid-column:1/-1;order:1}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-report{border:1px solid var(--pulse-edge);background:var(--pulse-paper)}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-extra{padding:12px}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-extra details{margin:8px 0}
+html[data-theme] #appShell #view-intelligence #pbPrices .rp-item .pb-fields{grid-template-columns:minmax(0,2fr) minmax(85px,1fr) minmax(85px,1fr)}
+@media(max-width:600px){html[data-theme] #appShell #view-intelligence #pbPrices .rp-item .pb-fields{grid-template-columns:repeat(2,minmax(0,1fr))}html[data-theme] #appShell #view-intelligence #pbPrices .rp-item .pb-fields label:first-child{grid-column:1/-1}}
