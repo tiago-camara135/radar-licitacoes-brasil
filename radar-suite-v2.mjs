@@ -28,9 +28,9 @@ export async function importDemand(body){
  if(!cols.description||!cols.unit||!cols.quantity)throw bad('Use cabeçalhos Descrição, Unidade, Quantidade; Código é opcional.');
  const rows=[];for(let i=2;i<=sheet.rowCount;i++){const r=sheet.getRow(i),d=r.getCell(cols.description),u=r.getCell(cols.unit),q=r.getCell(cols.quantity);if([d,u,q].every(x=>x.value===null||x.value===''))continue;
  if([d,u,q].some(x=>x.value&&typeof x.value==='object'))throw bad('Use valores simples, sem fórmulas, na linha '+i+'.');
- const description=clean(d.value),unit=clean(u.value,100),quantity=positive(typeof q.value==='string'?q.value.replace(',','.'):q.value),catalog=cols.catalog?clean(r.getCell(cols.catalog).text,20):'';
+ const description=clean(d.value,4000),unit=clean(u.value,100),quantity=positive(typeof q.value==='string'?q.value.replace(',','.'):q.value),catalog=cols.catalog?clean(r.getCell(cols.catalog).text,20):'';
  if(!description||!unit||!quantity||quantity>1e9||catalog&&!/^\d+$/.test(catalog))throw bad('Confira descrição, unidade, quantidade e código na linha '+i+'.');rows.push({description,unit,quantity,catalog,catalogType:cols.catalogType||null});
- }if(!rows.length||rows.length>30)throw bad('Importe de 1 a 30 itens por pesquisa.');return {rows,warning:'Somente dados da demanda importados; nenhum preço foi considerado oficial.'};
+ }if(!rows.length||rows.length>60)throw bad('Importe de 1 a 60 itens por pesquisa.');return {rows,warning:'Somente dados da demanda importados; nenhum preço foi considerado oficial.'};
 }
 export async function initPriceHistory(pool){await pool.query('CREATE TABLE IF NOT EXISTS radar_price_history(id bigserial PRIMARY KEY,user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,report jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now())');await pool.query('CREATE INDEX IF NOT EXISTS radar_price_history_owner ON radar_price_history(user_id,created_at DESC)')}
 export async function priceHistory(pool,uid,id,report){
