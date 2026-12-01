@@ -72,3 +72,29 @@ test('direct ata item discovery only lists registered linked items and marks uni
  const d=await priceQuery(42,new URLSearchParams({mode:'ata-items',control:id,term:'adocante'}),async u=>u.includes('consultarARPItem')?{resultado:[row,{...row,numeroItem:'00009',itemExcluido:true},{...row,numeroItem:'00010',numeroControlePncpAta:'other'}],totalPaginas:2}:{numeroControlePNCP:id});
  assert.equal(d.rows.length,1);assert.equal(d.rows[0].price,9.9);assert.equal(d.rows[0].unit,null);assert.equal(d.rows[0].token,undefined);assert.equal(d.has_more,true);
 });
+
+
+test('automatic price search selects three distinct verified processes and rejects incompatible numeric specifications',async()=>{
+ const cnpj='12345678000199',year=new Date().getUTCFullYear(),control=n=>cnpj+'-1-'+String(n).padStart(6,'0')+'/'+year;
+ const documents=[1,2,3,4,5].map(n=>({document_type:'edital',numero_controle_pncp:control(n),description:'Pneu 100',uf:'RN'}));
+ const mock=async u=>{
+  const url=new URL(u),path=url.pathname;
+  if(path==='/api/search/')return {items:documents,total:documents.length};
+  const n=Number(path.match(/\/compras\/\d{4}\/(\d+)/)?.[1]);
+  const description=n===1?'Pneu 1000':'Pneu 100',unit=n===2?'KG':'UNIDADE';
+  if(path.endsWith('/itens'))return [{numeroItem:1,descricao:description,unidadeMedida:unit}];
+  if(path.endsWith('/itens/1'))return {numeroItem:1,descricao:description,unidadeMedida:unit,criterioJulgamentoId:1};
+  if(path.endsWith('/resultados'))return [{numeroItem:1,situacaoCompraItemResultadoId:1,valorUnitarioHomologado:n*10,quantidadeHomologada:2,dataResultado:day(),sequencialResultado:1}];
+  if(path.includes('/api/consulta/'))return {numeroControlePNCP:control(n),unidadeOrgao:{ufSigla:'RN'},orgaoEntidade:{razaoSocial:'Órgão QA'}};
+  throw Error('unexpected mock path '+path)
+ };
+ const d=await priceQuery(42,new URLSearchParams({mode:'auto',kind:'edital',description:'Pneu 100',unit:'UN',uf:'RN'}),mock);
+ assert.equal(d.complete,true);assert.deepEqual(d.rows.map(r=>r.price),[30,40,50]);assert.equal(new Set(d.rows.map(r=>r.process)).size,3);
+ for(const r of d.rows)assert.equal(__priceTest.unpack(42,r.token).price,r.price);
+ assert.equal(buildPriceReport(42,{...body(d.rows.map(r=>r.token)),items:[{description:'Pneu 100',unit:'UN',quantity:1,tokens:d.rows.map(r=>r.token)}]}).ready,true);
+});
+test('automatic price search reports incomplete samples instead of inventing evidence',async()=>{
+ const d=await priceQuery(42,new URLSearchParams({mode:'auto',kind:'edital',description:'Pneu 100',unit:'UN'}),async()=>({items:[],total:0}));
+ assert.equal(d.complete,false);assert.deepEqual(d.rows,[]);assert.match(d.warning,/insuficiente/);
+ await assert.rejects(priceQuery(42,new URLSearchParams({mode:'auto',description:'Pneu',unit:''}),async()=>({items:[]})),/unidade/);
+});
