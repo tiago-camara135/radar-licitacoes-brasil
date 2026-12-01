@@ -131,8 +131,8 @@ async function contractItemPrices(uid,id,get,term='',requestedUnit='',uf=''){
   if(Number(raw?.numeroItem)!==Number(z.numeroItem)||!clean(raw.unidadeMedida)||!sameDescription(description,raw.descricao)||!z.codigoItem||String(z.codigoItem)!==String(raw.catalogoCodigoItem))continue;
   const u=clean(raw.unidadeMedida,100);if(requestedUnit&&unit(u)!==unit(requestedUnit))continue;
   // Confirm signed contract identity, not its tender award. Official document dates only.
-  let doc;try{doc=await get('https://pncp.gov.br/api/consulta/v1/orgaos/'+cc.cnpj+'/contratos/'+cc.year+'/'+cc.seq)}catch{continue}
-  if(doc?.numeroControlePNCP!==cc.id||doc.cancelado===true||doc.numeroControlePNCPCompra!==linked.purchase||!date(doc.dataAssinatura))continue;
+  let doc;try{doc=await get(pncp+cc.cnpj+'/contratos/'+cc.year+'/'+cc.seq)}catch{continue}
+  if(doc?.numeroControlePNCP!==cc.id||doc.cancelado===true||(doc.numeroControlePncpCompra||doc.numeroControlePNCPCompra)!==linked.purchase||!date(doc.dataAssinatura))continue;
   const state=clean(doc.unidadeOrgao?.ufSigla,2);if(uf&&state!==uf)continue;
   const item=String(z.numeroItem),price=positive(z.valorUnitarioItem),qty=positive(z.quantidadeItem),total=positive(z.valorTotalItem);
   if(total&&Math.abs(total-price*qty)>Math.max(.05,total*.001))continue;
@@ -155,7 +155,7 @@ export async function instrumentBasket(uid,p,get=official){
  const add=r=>{if(rows.length>=limit||!r.token||!r.instrument_id||instruments.has(r.instrument_id)||seen.has(r.process)||!matches(r)||unit(r.unit)!==unit(u)||!r.date||r.date<cutoff||r.date>now||r.validity?.cancelled)return;instruments.add(r.instrument_id);seen.add(r.process);rows.push(r)};
  for(let i=offset;i<docs.length;i++){
   if(rows.length>=limit||documents>=6||Date.now()>=deadline){next=page*100+i;break}
-  const doc=docs[i];if(doc.cancelled||!doc.control||instruments.has(doc.id))continue;documents++;
+  const doc=docs[i];if(doc.cancelled||doc.kind==='ata'&&!doc.control||instruments.has(doc.id))continue;documents++;
   try{
    if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}
    else {const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}
@@ -240,8 +240,8 @@ export function buildPriceReport(uid,body,{preview=false}={}){
  const items=body.items.map((it,i)=>{
   const description=clean(it.description,4000),u=clean(it.unit,100),quantity=positive(it.quantity);
   if(!description||!u||!quantity||quantity>1e9||!Array.isArray(it.tokens)||it.tokens.length>30)throw bad('Dados inválidos no item '+(i+1)+'.');
-  const refs=it.tokens.map(t=>unpack(uid,t));const processes=new Set(),unique=new Set();
-  for(const r of refs){if(unique.has(r.key)||processes.has(r.process))throw bad('Use somente uma referência por contratação no item '+(i+1)+'.');unique.add(r.key);processes.add(r.process);
+  const refs=it.tokens.map(t=>unpack(uid,t));const processes=new Set(),unique=new Set(),instruments=new Set();
+  for(const r of refs){if(unique.has(r.key)||processes.has(r.process)||r.instrument_id&&instruments.has(r.instrument_id))throw bad('Use somente uma referência por contratação no item '+(i+1)+'.');unique.add(r.key);processes.add(r.process);if(r.instrument_id)instruments.add(r.instrument_id);
    if(unit(r.unit)!==unit(u)||!positive(r.price)||!r.date||r.date>asOf||r.date<cutoff||r.validity?.cancelled)throw bad('Referência incompatível, cancelada ou fora de 12 meses no item '+(i+1)+'.');
   }
   // Cross-system duplicate review is required; source ids may not align.
