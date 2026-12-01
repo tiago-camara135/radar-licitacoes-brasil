@@ -63,8 +63,40 @@ async function objectSearch(p,get,page,uf){
  const totals=Object.fromEntries(successes.map(s=>[s.kind,s.total]));
  return {mode:'object',rows,page,totals,failed,has_more:page<100&&successes.some(s=>s.total>page*20),warning:'Busca por objeto no índice oficial PNCP. Filtros de vigência e publicação aplicados à página recebida; avance mesmo se a página estiver vazia. Contratos podem não ter compra vinculada.'+(failed.length?' Fontes temporariamente indisponíveis: '+failed.join(', ')+'.':'')};
 }
+// Bounded, on-demand discovery; only signed official rows from distinct PNCP purchases.
+export async function autoPriceQuery(uid,p,get=official){
+ const description=clean(p.get('description'),600),requestedUnit=clean(p.get('unit'),100),q=clean(p.get('q')||description,180),kind=p.get('kind')||'all',uf=clean(p.get('uf'),2).toUpperCase();
+ if(description.length<3||q.length<3||!requestedUnit||!['all','ata','edital','contrato'].includes(kind)||uf&&!/^[A-Z]{2}$/.test(uf))throw bad('Informe especificação, unidade e fonte válidas.');
+ const terms=words(description),compatible=r=>{const candidate=new Set(words(r.description));return terms.length>0&&terms.every(w=>candidate.has(w))&&unit(r.unit)===unit(requestedUnit)};
+ const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+43000;
+ const rows=[],seen=new Set(),attempted=new Set();let failures=0,documents=0,coverageMore=false,successfulSearches=0;
+ const run=opts=>priceQuery(uid,new URLSearchParams(opts),get);
+ for(let page=1;page<=2&&rows.length<3&&documents<6&&Date.now()<deadline;page++){
+  let d;try{d=await run({mode:'object',q,kind,uf,page:String(page)});successfulSearches++;failures+=(d.failed||[]).length;coverageMore=!!d.has_more}catch{failures++;break}
+  for(const doc of d.rows){
+   if(rows.length>=3||documents>=6||Date.now()>=deadline)break;
+   if(!doc.control||doc.cancelled||attempted.has(doc.control))continue;
+   attempted.add(doc.control);documents++;
+   try{
+    const isAta=doc.kind==='ata',mode=isAta?'ata-items':'items';
+    const items=await run({mode,control:doc.control,page:'1'});
+    const candidates=items.rows.filter(r=>{const tokenSet=new Set(words(r.description));return terms.every(w=>tokenSet.has(w))&&(isAta||unit(r.unit)===unit(requestedUnit))}).slice(0,2);
+    for(const candidate of candidates){
+     if(Date.now()>=deadline)break;
+     const found=await run({mode:isAta?'ata-prices':'pncp-price',control:doc.control,item:String(candidate.item),page:'1',uf});
+     const r=found.rows.find(r=>r.token&&r.process&&!seen.has(r.process)&&compatible(r)&&positive(r.price)&&r.date&&r.date>=cutoff&&r.date<=now&&!r.validity?.cancelled);
+     if(r){seen.add(r.process);rows.push(r);break}
+    }
+   }catch{failures++}
+  }
+  if(!d.has_more)break;
+ }
+ if(!successfulSearches)throw Object.assign(new Error('Pesquisa oficial indisponível.'),{status:503});
+ return {mode:'auto',rows,complete:rows.length===3,documents,failures,coverage_partial:true,has_more:coverageMore,method:'Busca por objeto no índice PNCP, conferência de itens e preços oficiais homologados ou registrados; unidade e termos da especificação coincidentes; uma referência por compra; janela de 12 meses.',warning:rows.length===3?'Três referências preliminares encontradas. Revise a equivalência técnica e comercial antes de confirmar.':'Amostra insuficiente no recorte consultado. Refine o objeto ou complemente manualmente; nenhum preço foi inventado.'};
+}
 export async function priceQuery(uid,p,get=official){
  const mode=p.get('mode')||'search',page=int(p.get('page')||1,1,100),uf=clean(p.get('uf'),2).toUpperCase();if(uf&&!/^[A-Z]{2}$/.test(uf))throw bad('UF inválida.');
+ if(mode==='auto')return autoPriceQuery(uid,p,get);
  if(mode==='smart'){
   const terms=smartTerms(p.get('q'));if(!terms.length)throw bad('Digite pelo menos três caracteres.');
   const variants=terms.slice(0,2),results=await Promise.allSettled(variants.map(q=>{const next=new URLSearchParams(p);next.set('q',q);return objectSearch(next,get,page,uf)}));
