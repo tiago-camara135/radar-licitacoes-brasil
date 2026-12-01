@@ -110,7 +110,7 @@ test('preliminary export preserves evidence without declaring an official estima
 test('45-item report preserves long descriptions, date range, three prices and exports',async()=>{
  const tokens=[signed(1,8),signed(2,10),signed(3,20)];
  const b={...body(tokens),agencyCnpj:'12345678000195',department:'Licitações',phone:'1234',method:'mean',items:Array.from({length:45},(_,i)=>({description:'Material '+(i+1)+' '+('Especificação técnica completa e detalhada. ').repeat(45),unit:'UN',quantity:2,tokens}))};
- const r=buildPriceReport(42,b);assert.equal(r.items.length,45);assert.equal(r.items[44].count,3);assert.equal(r.items[0].description,b.items[0].description);assert.equal(r.agencyCnpj,b.agencyCnpj);assert.ok(r.search_start);assert.ok(r.search_end);assert.equal(r.items[0].mean,38/3);
+ const r=buildPriceReport(42,b);assert.equal(r.items.length,45);assert.equal(r.items[44].count,3);assert.equal(r.items[0].description,b.items[0].description.trim());assert.equal(r.agencyCnpj,b.agencyCnpj);assert.ok(r.search_start);assert.ok(r.search_end);assert.equal(r.items[0].mean,38/3);
  const pdf=await pricePdf(r);assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
  const w=new ExcelJS.Workbook();await w.xlsx.load(await priceExcel(r));assert.equal(w.getWorksheet('Resumo').rowCount,47);assert.equal(w.getWorksheet('Referências').rowCount,136);
 });
