@@ -6,7 +6,7 @@ const unit=v=>{const n=String(v||'').trim().normalize('NFD').replace(/[\u0300-\u
 const button=(t,fn,cls='btn ghost compact')=>{const n=el('button',cls,t);n.type='button';n.addEventListener('click',fn);return n};
 const field=(parent,label,name,placeholder='',type='text')=>{const l=el('label','',label),n=el('input');n.name=name;n.type=type;n.placeholder=placeholder;if(type==='number'){n.min='0.0001';n.step='any'}else n.maxLength=600;l.append(n);parent.append(l);return n};
 const select=(parent,label,name,choices)=>{const l=el('label','',label),n=el('select');n.name=name;for(const [v,t] of choices){const o=el('option','',t);o.value=v;n.append(o)}l.append(n);parent.append(l);return n};
-const anchor=(url,t)=>{try{const u=new URL(url);if(u.protocol!=='https:'||!['pncp.gov.br','dadosabertos.compras.gov.br','apidadosabertos.saude.gov.br','apisidra.ibge.gov.br','www.caixa.gov.br','www.gov.br'].includes(u.hostname)||u.username||u.password)return null;const a=el('a','',t);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';return a}catch{return null}};
+const anchor=(url,t)=>{try{const u=new URL(url);if(u.protocol!=='https:'||!['pncp.gov.br','dadosabertos.compras.gov.br','catalogo.compras.gov.br','apidadosabertos.saude.gov.br','apisidra.ibge.gov.br','www.caixa.gov.br','www.gov.br'].includes(u.hostname)||u.username||u.password)return null;const a=el('a','',t);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';return a}catch{return null}};
 const logged=()=>!$('#appShell')?.classList.contains('hidden');
 let items=[],current=0,serial=0,busy=false,selectedDoc=null,searchPage=1,lastRequest=null,history=[];
 function init(){
