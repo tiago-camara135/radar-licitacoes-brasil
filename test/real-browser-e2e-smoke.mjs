@@ -546,7 +546,13 @@ try{
  const [drill]=await Promise.all([page.waitForResponse(r=>r.url().includes('/api/dashboard/intelligence?')&&r.url().includes('kind=due7'),{timeout}),page.locator('#pbNationalResults [data-kind="due7"]').click()]);assert.equal(drill.status(),200);
  await page.locator('#pbNationalResults [data-kind="due7"][aria-pressed="true"]').waitFor({timeout});
  await page.locator('[data-pb-tab="contracts"]').click();
- assert.ok(await page.locator('#pbContractForm').isVisible(),'Contract form accessible; no external requests in CI');
+ assert.ok(await page.locator('.pb-contract-quick form').isVisible(),'Direct contract search visible');
+ assert.equal(await page.locator('#pbContractForm').isVisible(),false,'Advanced contract filters collapsed initially');
+ await page.route('**/api/dashboard/prices/query?*',route=>{const p=new URL(route.request().url()).searchParams;assert.equal(p.get('mode'),'object');assert.equal(p.get('q'),'Combustível QA');assert.equal(p.get('kind'),'contrato');return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({mode:'object',rows:[{id:'12345678000195-2-000001/2026',kind:'contrato',description:'Combustível QA',validity:'active',url:'https://pncp.gov.br/app/contratos/12345678000195/2026/1'}],has_more:false})})});
+ await page.locator('.pb-contract-quick input[name="q"]').fill('Combustível QA');await page.locator('.pb-contract-quick button[type="submit"]').click();await page.locator('.pb-contract-quick .pb-contract').first().waitFor({state:'visible'});assert.match(await page.locator('.pb-contract-quick .pb-contract').textContent(),/Combustível QA/);
+ await page.unroute('**/api/dashboard/prices/query?*');
+ await page.locator('#pbContracts details.rp-advanced>summary').click();
+ assert.ok(await page.locator('#pbContractForm').isVisible(),'Advanced form remains accessible');
  // Deterministic network fixture: exercises rendering, recovery, deduplication and export
  // without contacting PNCP or adding synthetic records to production.
  const contractFixture={id:'fixture-1',object:'=1+1 QA contrato',org:'Órgão QA',uf:'RN',supplier_name:'Fornecedor QA',supplier:'12345678000195',value:100,published:'2026-01-01',end:'2027-01-01',url:'https://pncp.gov.br/app/contratos/12345678000195/2026/1'};
@@ -585,6 +591,7 @@ try{
  note('Instrument validity filters and long publication intervals passed in Chromium');
 
  note('Intelligence Pro: contract UI failure recovery, retry, deduplication and safe CSV export passed with isolated network fixture');
+ await page.locator('.mi-navigation details>summary').click();
  await page.locator('[data-pb-tab="archive"]').click();
  await page.locator('#maResults .pb-metrics').waitFor({timeout});
  await page.locator('[data-pb-tab="predict"]').click();
@@ -628,6 +635,7 @@ try{
  note('Market clean workspace: focused tools, regional drilldown, lookup and responsive themes passed');
  await page.locator('[data-pb-tab="prices"]').click();
  await page.locator('#pbPrices .rp-item').first().waitFor({timeout});assert.ok(!(await page.locator('#pbMarketPro').isVisible()));
+ await page.locator('#pbPrices .rp-advanced').filter({has:page.locator('input[name="agency"]')}).locator('summary').click();
  await page.locator('#pbPrices input[name="agency"]').fill('Órgão QA');
  await page.locator('#pbPrices input[name="responsible"]').fill('Responsável QA');
  await page.locator('#pbPrices input[name="object"]').fill('Pesquisa QA');
@@ -640,6 +648,7 @@ try{
  await second.locator('input[name="description"]').fill('Item QA 2');await second.locator('input[name="unit"]').fill('KG');await second.locator('input[name="quantity"]').fill('3');
  // Only browser CI interception; no synthetic references persist or reach report API.
  await page.route('**/api/dashboard/prices/query?*',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({mode:'catalog',rows:[{key:'fixture',process:'fixture',description:'Item QA',source:'Fixture isolada',unit:'KG',price:9,quantity:10,date:'2026-11-24',org:'Órgão QA',uf:'RN',reference:'fixture',url:'https://pncp.gov.br/app/editais/12345678000199/2026/1',token:'fixture-only'}],total:1})}));
+ await page.locator('#pbPrices .rp-advanced').filter({has:page.locator('.rp-search')}).locator('summary').click();
  await page.locator('#pbPrices select[name="mode"]').selectOption('material');
  await page.locator('#pbPrices input[name="code"]').fill('123');
  await page.locator('#pbPrices .rp-search button[type="submit"]').click();
@@ -683,6 +692,7 @@ try{
  note('Guided price discovery: object shortcut, contract origin, registered ata items and imported list passed');
  // Actual authenticated workbook import, persistence and native document download.
  const ExcelJS=(await import('exceljs')).default,w=new ExcelJS.Workbook(),ws=w.addWorksheet('Itens');ws.addRow(['Descrição','Unidade','Quantidade','CATMAT']);ws.addRow(['Material QA','KG',5,123]);
+ await page.locator('#pbPrices .rp-advanced').filter({has:page.locator('.rp-suite')}).locator('summary').click();
  await page.locator('#pbPrices input[type="file"]').setInputFiles({name:'itens-qa.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from(await w.xlsx.writeBuffer())});
  await page.locator('#pbPrices button').filter({hasText:/^Importar arquivo XLSX$/}).click();
  await page.locator('#pbPrices button').filter({hasText:/^Pesquisar código 123$/}).waitFor({timeout});
