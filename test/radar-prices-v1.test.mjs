@@ -22,7 +22,7 @@ test('native PDF and Excel exports include source references and real numeric ce
  const r=buildPriceReport(42,body([signed(1,8),signed(2,10),signed(3,20)]));
  const pdf=await pricePdf(r);assert.equal(pdf.subarray(0,5).toString(),'%PDF-');assert.ok(pdf.length>1500);
  const xlsx=await priceExcel(r);assert.equal(xlsx.subarray(0,2).toString(),'PK');const w=new ExcelJS.Workbook();await w.xlsx.load(xlsx);
- assert.equal(w.getWorksheet('Pesquisa').getCell('I2').value,10);assert.equal(w.getWorksheet('Referências').getCell('F2').value,8);assert.equal(w.getWorksheet('Referências').getCell('M2').value,r.items[0].refs[0].url);
+ assert.equal(w.getWorksheet('Pesquisa').getCell('I2').value,10);assert.equal(w.getWorksheet('Resumo').getCell('F2').value,10);assert.equal(w.getWorksheet('Resumo').getCell('G2').value,1);assert.equal(w.getWorksheet('Resumo').getCell('H3').value,100);assert.equal(w.getWorksheet('Referências').getCell('F2').value,8);assert.equal(w.getWorksheet('Referências').getCell('M2').value,r.items[0].refs[0].url);
 });
 test('PNCP search uses ufs and never assumes location',async()=>{
  const p=new URLSearchParams('mode=search&kind=ata&q=alimentos&uf=RN');
