@@ -128,3 +128,17 @@ html[data-theme] #appShell #view-intelligence .mi-manage{margin:8px 0}
 #view-intelligence #pbPrices .rp-suite :is(select,input[type=number]){max-width:180px;background:var(--pulse-paper);color:var(--pulse-ink);border:1px solid var(--pulse-edge);padding:8px;border-radius:8px}
 #view-intelligence #pbPrices .rp-suite .rp-quick{margin:2px 0}
 #view-intelligence #pbPrices .rp-suite .rp-quick>*{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+
+
+/* Intelligence: progressive disclosure, responsive and theme-aware. */
+#view-intelligence .rp-advanced{margin:12px 0;border:1px solid var(--pulse-edge);border-radius:12px;background:var(--pulse-paper);padding:12px;min-width:0}
+#view-intelligence .rp-advanced>summary{cursor:pointer;font-weight:650;color:var(--pulse-ink);line-height:1.5}
+#view-intelligence .rp-advanced[open]>summary{margin-bottom:12px}
+#view-intelligence .rp-advanced>.pb-group{border:0;padding:4px 0}
+#view-intelligence .rp-auto,#view-intelligence .pb-contract-quick{margin:12px 0;padding:18px;border-radius:14px;border:1px solid var(--pulse-edge);background:var(--pulse-paper)}
+#view-intelligence .rp-auto h3,#view-intelligence .pb-contract-quick h3{margin:0 0 6px;color:var(--pulse-ink)}
+#view-intelligence .mi-navigation{display:block}
+#view-intelligence .mi-navigation>.mi-nav-group:first-child .pb-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:8px}
+#view-intelligence .mi-navigation>.mi-nav-group:first-child .pb-tabs button{min-height:62px;text-align:left}
+#view-intelligence .rp-auto .btn,#view-intelligence .pb-contract-quick .btn{max-width:100%;white-space:normal}
+@media(max-width:600px){#view-intelligence .rp-auto,#view-intelligence .pb-contract-quick{padding:12px}#view-intelligence .mi-navigation>.mi-nav-group:first-child .pb-tabs{grid-template-columns:repeat(auto-fit,minmax(min(115px,100%),1fr))}}
