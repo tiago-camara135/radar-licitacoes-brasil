@@ -629,6 +629,7 @@ try{
  const [lookupResponse]=await Promise.all([page.waitForResponse(r=>r.url().includes('/api/dashboard/market/lookup?')&&r.url().includes('kind=pricing'),{timeout}),page.locator('#pbMarketPro .mi-lookup button[type="submit"]').click()]);
  assert.equal(lookupResponse.status(),200);
  await page.locator('#pbMarketPro .mi-lookup .pb-metric').filter({hasText:'Mediana'}).waitFor({timeout});
+ const [lookupFile]=await Promise.all([page.waitForEvent('download',{timeout}),page.locator('#pbMarketPro').getByRole('button',{name:'Baixar consulta (CSV)'}).click()]);assert.equal(lookupFile.suggestedFilename(),'radar-consulta-pncp.csv');
  for(const width of [390,1280]){await page.setViewportSize({width,height:844});for(const theme of ['light','dark']){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);assert.ok(await page.locator('#pbMarketPro .mi-lookup').isVisible());const size=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}));assert.ok(size.scroll<=size.width+6,'Market layout overflow '+theme+' '+width)}}
  await page.setViewportSize({width:1280,height:800});
  await page.unroute('**/api/dashboard/market/signals?*');await page.unroute('**/api/dashboard/market/lookup?*');
@@ -637,6 +638,8 @@ try{
  await page.locator('#pbPrices .rp-item').first().waitFor({timeout});assert.ok(!(await page.locator('#pbMarketPro').isVisible()));
  assert.ok(await page.locator('#pbPrices input[name="agency"]').isVisible(),'Required report data visible by default');
  assert.equal(await page.locator('#pbPrices .rp-extra').getAttribute('open'),null,'Advanced tools collapsed');
+ assert.equal(await page.locator('#pbPrices .rp-suite').isVisible(),false);assert.equal(await page.locator('#pbPrices .rp-search').isVisible(),false);assert.equal(await page.locator('#pbPrices').getByRole('button',{name:'Minuta de ETP',exact:true}).isVisible(),false);
+ assert.ok(await page.locator('#pbPrices').getByRole('button',{name:'Baixar PDF',exact:true}).isVisible());
  await page.locator('#pbPrices button').filter({hasText:/^Baixar PDF$/}).click();
  await page.locator('#pbPrices .rp-report').getByText('Preencha órgão, responsável e objeto da contratação.',{exact:true}).waitFor({timeout});
  await page.locator('#pbPrices input[name="agency"]').fill('Órgão QA');
@@ -649,6 +652,11 @@ try{
  assert.equal(await page.locator('#pbPrices .rp-item').count(),2);
  const second=page.locator('#pbPrices .rp-item').nth(1);
  await second.locator('input[name="description"]').fill('Item QA 2');await second.locator('input[name="unit"]').fill('KG');await second.locator('input[name="quantity"]').fill('3');
+ // Validate automatic query completion and a real preliminary PDF with no confirmation, even when the source has no results.
+ await page.route('**/api/dashboard/prices/query?*',route=>{const p=new URL(route.request().url()).searchParams;assert.equal(p.get('mode'),'auto');return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({mode:'auto',rows:[],documents:1,failures:0,warning:'Amostra insuficiente'})})});
+ await page.locator('#pbPrices').getByRole('button',{name:'Buscar 3 preços por item',exact:true}).click();await page.locator('#pbPrices .rp-report').getByText(/Pesquisa consultada/).waitFor({timeout});await page.unroute('**/api/dashboard/prices/query?*');
+ assert.equal(await page.locator('#pbPrices .rp-confirm input').isChecked(),false);
+ for(const [name,ext] of [['Baixar PDF','pdf'],['Baixar Excel (.xlsx)','xlsx']]){const [file]=await Promise.all([page.waitForEvent('download',{timeout}),page.locator('#pbPrices').getByRole('button',{name,exact:true}).click()]);assert.equal(file.suggestedFilename(),'radar-pesquisa-precos.'+ext);await page.locator('#pbPrices .rp-report').getByText(/Prévia sem estimativa oficial/).waitFor({timeout})}
  // Only browser CI interception; no synthetic references persist or reach report API.
  await page.route('**/api/dashboard/prices/query?*',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({mode:'catalog',rows:[{key:'fixture',process:'fixture',description:'Item QA',source:'Fixture isolada',unit:'KG',price:9,quantity:10,date:'2026-11-24',org:'Órgão QA',uf:'RN',reference:'fixture',url:'https://pncp.gov.br/app/editais/12345678000199/2026/1',token:'fixture-only'}],total:1})}));
  await page.locator('#pbPrices .rp-extra>summary').click();
