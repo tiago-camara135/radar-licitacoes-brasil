@@ -44,7 +44,7 @@ const arpFields=['numero_controle_pncp_ata','numero_controle_pncp_compra','numer
 const headerFields=['numero_controle_pncp_ata','numero_controle_pncp_compra','ata_excluido','data_hora_exclusao','ativo_inativo_log_sys','status_ata','data_assinatura','nome_orgao'];
 const itemFields=['numero_controle_pncp_compra','numero_item_pncp','cod_item_catalogo','descricao_resumida','unidade_medida'];
 const months=(year,month,count)=>Array.from({length:count},(_,i)=>{const d=new Date(Date.UTC(year,month-1-i,1));const y=d.getUTCFullYear(),m=String(d.getUTCMonth()+1).padStart(2,'0');return {year:y,path:'pncp/'+y+'/'+m+'/compra_item_'+y+'_'+m+'.csv.zip'}});
-export async function collectArchivePrices({description,requestedUnit,catalog,now,scan=scanOfficialCsv}){
+export async function collectArchivePrices({description,requestedUnit,catalog,now,scan=scanOfficialCsv,onProgress=()=>{}}){
  const cutoff=new Date(now+'T00:00:00Z');cutoff.setUTCFullYear(cutoff.getUTCFullYear()-1);const min=cutoff.toISOString().slice(0,10),year=Number(now.slice(0,4)),month=Number(now.slice(5,7));
  const candidates=new Map(),bad=new Set(),headers=new Map(),badHeaders=new Set(),found=new Map(),badItems=new Set(),errors=[];
  const safeScan=async(path,fields,visit)=>{try{await scan(path,fields,visit);return true}catch(e){errors.push(path+':'+(e.status||e.name||'ERROR'));return false}};
@@ -61,8 +61,8 @@ export async function collectArchivePrices({description,requestedUnit,catalog,no
   });
  }
  for(const k of bad)candidates.delete(k);
- const ids=new Set([...candidates.values()].map(x=>x.id));
- if(!ids.size)return {rows:[],errors,candidates:0};
+ const ids=new Set([...candidates.values()].map(x=>x.id));const codes=[...new Set([...candidates.values()].map(x=>x.c).filter(c=>/^\d{1,8}$/.test(c)))];const catalogHint=codes.length===1?codes[0]:null;onProgress({candidates:candidates.size,catalogHint});
+ if(!ids.size)return {rows:[],errors,candidates:0,catalogHint};
  for(const y of years){const path='arp/'+y+'/atas_'+y+'.csv.zip';await safeScan(path,headerFields,z=>{
   const id=z.numero_controle_pncp_ata;if(!ids.has(id))return;
   if(!falseFlag(z.ata_excluido)||String(z.data_hora_exclusao||'').trim()||fold(z.ativo_inativo_log_sys)!=='ativo'||fold(z.status_ata)!=='ata de registro de precos'){badHeaders.add(id);return}
@@ -72,7 +72,7 @@ export async function collectArchivePrices({description,requestedUnit,catalog,no
  const eligible=[...candidates.values()].filter(x=>!badHeaders.has(x.id)&&headers.get(x.id)?.purchase===x.purchase&&headers.get(x.id)?.d===x.d).sort((a,b)=>b.d.localeCompare(a.d));
  const targets=new Map();for(const x of eligible){const k=key(x.purchase,x.item);if(!targets.has(k))targets.set(k,[]);targets.get(k).push(x)}
  // Latest monthly purchase files first. Unit must match exact purchase, item and CATMAT.
- const toScan=months(year,month,8).filter(x=>eligible.some(r=>r.purchase.endsWith('/'+x.year)));
+ const toScan=months(year,month,12).filter(x=>eligible.some(r=>r.purchase.endsWith('/'+x.year)));
  for(const {path} of toScan){
   await safeScan(path,itemFields,z=>{
    const k=key(z.numero_controle_pncp_compra,z.numero_item_pncp),group=targets.get(k);if(!group)return;
@@ -82,7 +82,7 @@ export async function collectArchivePrices({description,requestedUnit,catalog,no
    else if(!old)found.set(k,{unit:u,c,path,description:z.descricao_resumida});
   });
   const ready=new Set(eligible.filter(x=>{const k=key(x.purchase,x.item),f=found.get(k);return !badItems.has(k)&&f&&f.c===x.c&&unit(f.unit)===unit(requestedUnit)&&matches(description,f.description)}).map(x=>x.purchase));
-  if(ready.size>=12)break;
+  onProgress({candidates:eligible.length,catalogHint,verified:ready.size});if(ready.size>=3)break;
  }
  const result=[],seen=new Set();
  for(const x of eligible){
@@ -93,19 +93,19 @@ export async function collectArchivePrices({description,requestedUnit,catalog,no
   result.push({key:'ata:'+x.id+':'+x.item,process:'pncp:'+x.purchase,source:'Compras.gov.br — CSV oficial de item de ata registrada',instrument_kind:'ata',instrument_id:x.id,instrument_url:'https://pncp.gov.br/app/atas/'+m[1]+'/'+Number(m[3])+'/'+Number(m[2])+'/'+Number(m[4]),description:x.description,linked_description:f.description,unit:f.unit,unit_source:'Unidade cruzada no CSV oficial da compra pelo PNCP, item e CATMAT; sem conversão.',price:x.price,quantity:x.quantity,date:x.d,org:h.org||x.org,uf:'',supplier:x.supplier,catalog:x.c,item:String(x.item),reference:x.id+' / item '+x.item,url:root+x.path,ata_url:null,regime:'SRP',validity:{begin:h.begin||x.begin,end:h.end||x.end,cancelled:false},evidence_urls:[root+h.path,root+f.path],accessed_at:new Date().toISOString()});
   if(result.length>=30)break
  }
- return {rows:result,errors,candidates:eligible.length};
+ return {rows:result,errors,candidates:eligible.length,catalogHint};
 }
 // One archive job at a time and bounded results cache, shared between users without storing credentials.
 const cache=new Map();let active=null;
 export async function archivePriceSearch(params,{waitMs=16000,collect=collectArchivePrices}={}){
- const k=JSON.stringify([fold(params.description),unit(params.requestedUnit),params.catalog||'',params.now]);let e=cache.get(k);
+ const makeKey=c=>JSON.stringify([fold(params.description),unit(params.requestedUnit),c||'',params.now]);const k=makeKey(params.catalog);let e=cache.get(k);const generic=params.catalog?cache.get(makeKey('')):null;if(!e&&generic&&generic.expires>Date.now()&&(generic.progress?.catalogHint===String(params.catalog)||generic.result?.catalogHint===String(params.catalog)))e=generic;
  if(e&&e.expires<Date.now()){cache.delete(k);e=null}
  if(!e){
   if(active)return {pending:true,rows:[],errors:[],candidates:0};
-  e={expires:Date.now()+6*60*60*1000,result:null};cache.set(k,e);while(cache.size>20)cache.delete(cache.keys().next().value);
-  active=Promise.resolve().then(()=>collect(params)).then(result=>{e.result=result;if(!result.rows.length)e.expires=Date.now()+5*60*1000},err=>{e.result={rows:[],errors:[String(err.name||'ERROR')],candidates:0};e.expires=Date.now()+60000}).finally(()=>{active=null});
+  e={expires:Date.now()+6*60*60*1000,result:null,progress:{candidates:0,catalogHint:null,verified:0}};cache.set(k,e);while(cache.size>20)cache.delete(cache.keys().next().value);
+  active=Promise.resolve().then(()=>collect({...params,onProgress:p=>{e.progress={...e.progress,...p}}})).then(result=>{e.result=result;if(!result.rows.length)e.expires=Date.now()+5*60*1000},err=>{e.result={rows:[],errors:[String(err.name||'ERROR')],candidates:0};e.expires=Date.now()+60000}).finally(()=>{active=null});
   e.task=active
  }
  if(!e.result){let timer;try{await Promise.race([e.task,new Promise(resolve=>{timer=setTimeout(resolve,waitMs)})])}finally{clearTimeout(timer)}}
- return e.result?{...e.result,pending:false}:{pending:true,rows:[],errors:[],candidates:0}
+ return e.result?{...e.result,pending:false}:{pending:true,rows:[],errors:[],...e.progress}
 }
