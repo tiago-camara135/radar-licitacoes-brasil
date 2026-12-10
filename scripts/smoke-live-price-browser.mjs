@@ -23,7 +23,11 @@ try{
  await page.locator('#authPassword').fill('LivePriceSmoke2026!Isolated');
  await page.locator('#authSubmit').click();
  await page.locator('#appShell:not(.hidden)').waitFor({state:'visible',timeout:45000});
- await page.locator('#mainNav [data-view="market"]').click();
+ await page.keyboard.press('Control+k');
+ await page.locator('.pb-dialog[open]').waitFor();
+ await page.locator('.pb-dialog input[type="search"]').fill('Inteligência');
+ await page.locator('.pb-dialog .pb-choice').filter({hasText:/^Inteligência$/}).click();
+ await page.locator('#view-intelligence.active').waitFor();
  await page.locator('[data-pb-tab="prices"]').click();
  const panel=page.locator('#pbPrices'),item=panel.locator('.rp-item').first();
  await item.waitFor({state:'visible'});
