@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'radar-prices-v1.mjs'
+      - 'radar-price-archive-v1.mjs'
+      - 'package.json'
       - 'radar-price-export-v1.mjs'
       - 'scripts/smoke-live-prices.mjs'
       - '.github/workflows/radar-live-price.yml'
@@ -13,7 +15,7 @@ permissions:
 jobs:
   live-price:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
