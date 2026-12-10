@@ -61,7 +61,7 @@ function init(){
   }finally{
     autoBusy=false;autoBatch.disabled=false;stopSearch.hidden=true;
     if(logged()){
-      reportStatus.textContent=eligible().length?(items.some(i=>i.refs.length)?'Pesquisa parcial. Continue a consulta ou baixe a prévia para conferência.':'Nenhuma referência localizada. Continue a pesquisa; a prévia não comprova preços.'):'Pesquisa consultada. Baixe o PDF ou Excel para conferir as referências disponíveis.';
+      reportStatus.textContent=eligible().length?(items.some(i=>i.refs.length)?'Pesquisa consultada parcialmente. Continue a consulta ou baixe a prévia para conferência.':'Pesquisa consultada: nenhuma referência localizada. Continue a pesquisa; a prévia não comprova preços.'):'Pesquisa consultada. Baixe o PDF ou Excel para conferir as referências disponíveis.';
       if(!eligible().length)report.scrollIntoView({block:'nearest'});
     }
   }
