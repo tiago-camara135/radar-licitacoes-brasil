@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
-import {priceQuery,buildPriceReport,__priceTest} from '../radar-prices-v1.mjs';
+import {priceQuery,buildPriceReport,__priceTest,officialPriceGet} from '../radar-prices-v1.mjs';
 import {pricePdf,priceExcel} from '../radar-price-export-v1.mjs';
 import {createPncpTransport} from '../pncp-transport-v1.mjs';
 const day=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -192,5 +192,12 @@ test('instrument catalogue advances beyond initial pages and reports rejected un
  const base={mode:'auto',evidence:'instrument',kind:'ata',code:'458904',type:'material',description:'Arroz branco tipo 1',unit:'KG'};
  const a=await priceQuery(42,new URLSearchParams(base),mock);assert.equal(a.rows.length,0);assert.ok(a.diagnostics.unit_rejected>=1);assert.equal(a.next_cursor,200);
  const b=await priceQuery(42,new URLSearchParams({...base,cursor:'200'}),mock);assert.equal(b.next_cursor,300);
- const c=await priceQuery(42,new URLSearchParams({...base,cursor:'300'}),mock);assert.equal(c.complete,true);assert.equal(new Set(c.rows.map(r=>r.instrument_id)).size,3);assert.ok(calls.includes(2));
+ const c=await priceQuery(42,new URLSearchParams({...base,cursor:'1300'}),mock);assert.equal(c.complete,true);assert.equal(new Set(c.rows.map(r=>r.instrument_id)).size,3);assert.ok(calls.includes(2));
+});
+
+test('official prices use PNCP backend only for transient detail failures',async()=>{
+ const calls=[];const detail='https://pncp.gov.br/api/pncp/v1/orgaos/12345678000199/compras/2026/1/itens/1';
+ const clients={pncp:{get:async url=>{calls.push(url);throw Object.assign(Error('gateway unavailable'),{status:503})}},backend:{get:async url=>{calls.push(url);return {body:{numeroItem:1}}}},federal:{get:async()=>({body:{resultado:[]}})}};
+ assert.deepEqual(await officialPriceGet(detail,clients),{numeroItem:1});assert.equal(calls.length,2);assert.match(calls[1],/pncp-api/);
+ clients.pncp.get=async()=>{throw Object.assign(Error('rate limit'),{status:429})};await assert.rejects(officialPriceGet(detail,clients),/rate limit/);assert.equal(calls.length,2);
 });
