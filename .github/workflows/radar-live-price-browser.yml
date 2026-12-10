@@ -1,0 +1,74 @@
+name: Radar Price Browser Live Acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'radar-prices-v1.js'
+      - 'radar-prices-v1.mjs'
+      - 'radar-price-archive-v1.mjs'
+      - 'radar-price-export-v1.mjs'
+      - 'user-dashboard-v1.mjs'
+      - 'scripts/smoke-live-price-browser.mjs'
+      - '.github/workflows/radar-live-price-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: radar
+          POSTGRES_PASSWORD: radar_test_password
+          POSTGRES_DB: radar_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U radar -d radar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --omit=dev
+      - run: npm install --no-save --ignore-scripts playwright-core@1.55.0
+      - name: Create isolated application role
+        env:
+          DATABASE_URL: postgresql://radar:radar_test_password@127.0.0.1:5432/radar_test?sslmode=disable
+        run: node test/restrict-ci-db-role.mjs
+      - name: Real authenticated search and download
+        env:
+          DATABASE_URL: postgresql://radar_app:radar_app_test_password@127.0.0.1:5432/radar_test?sslmode=disable
+          NODE_ENV: test
+          PORT: "10000"
+          APP_ORIGIN: "https://configured.example.test"
+          ACCOUNT_RECOVERY_SECRET: "ci-only-account-recovery-secret-not-for-production"
+          ACCOUNT_RECOVERY_EMAIL_TEST_MODE: "1"
+          PRICE_SIGNING_SECRET: "isolated-ci-price-signing-not-production"
+          RLB_MIGRATION_RUN: "0"
+          RLB_MIGRATION_FREEZE: "0"
+          PNCP_MAX_RETRIES: "0"
+        run: |
+          npm start > /tmp/rlb-live-price-browser.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:10000/api/health >/dev/null; then break; fi
+            sleep 1
+          done
+          if ! timeout --signal=TERM --kill-after=10s 630s node scripts/smoke-live-price-browser.mjs; then
+            tail -n 100 /tmp/rlb-live-price-browser.log
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: radar-real-browser-downloads
+          path: live-price-browser-output/
+          retention-days: 5
