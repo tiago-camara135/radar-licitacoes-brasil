@@ -6,7 +6,7 @@ import {pricePdf,priceExcel} from '../radar-price-export-v1.mjs';
 
 const description='Arroz branco tipo 1',unit='KG',code='458904';
 const refs=[];let cursor=100;
-for(let round=1;round<=4&&refs.length<3;round++){
+for(let round=1;round<=10&&refs.length<3;round++){
  const result=await priceQuery('live-qa',new URLSearchParams({mode:'auto',evidence:'instrument',kind:'all',description,unit,code,type:'material',cursor:String(cursor),limit:String(3-refs.length),exclude:refs.map(r=>r.process).join(','),exclude_instruments:refs.map(r=>r.instrument_id).join(',')}));
  console.log(JSON.stringify({round,cursor,found:result.rows.length,documents:result.documents,failures:result.failures,diagnostics:result.diagnostics,warning:result.warning}));
  for(const row of result.rows){
@@ -15,6 +15,7 @@ for(let round=1;round<=4&&refs.length<3;round++){
   assert.ok(!refs.some(r=>r.process===row.process||r.instrument_id===row.instrument_id));
   refs.push(row);
  }
+ if(result.diagnostics?.archive_pending&&refs.length<3)await new Promise(r=>setTimeout(r,3000));
  if(!result.has_more||!result.next_cursor)break;
  assert.ok(result.next_cursor>cursor);cursor=result.next_cursor;
 }
