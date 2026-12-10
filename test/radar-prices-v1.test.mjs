@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
-import {priceQuery,buildPriceReport,__priceTest} from '../radar-prices-v1.mjs';
+import {priceQuery,buildPriceReport,__priceTest,officialPriceGet} from '../radar-prices-v1.mjs';
 import {pricePdf,priceExcel} from '../radar-price-export-v1.mjs';
 import {createPncpTransport} from '../pncp-transport-v1.mjs';
 const day=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -182,4 +182,22 @@ test('direct catalogue basket verifies three real-shape distinct atas without ob
 test('catalogue suggestions are verified on the official source and never become price evidence',async()=>{
  const d=await priceQuery(42,new URLSearchParams({mode:'catalog-suggest',q:'arroz branco tipo 1'}),async url=>url.includes('catmat.com.br')?{hits:[{codigo_item:458904,descricao_item:'Arroz branco tipo 1'},{codigo_item:42,descricao_item:'Arroz branco tipo 1'},{codigo_item:55,descricao_item:'Arroz negro tipo 1'}]}:{resultado:[{codigoItem:Number(new URL(url).searchParams.get('codigoItem')),statusItem:url.includes('458904'),descricaoItem:'Arroz branco tipo 1'}]});
  assert.equal(d.rows.length,1);assert.equal(d.rows[0].code,'458904');assert.equal(d.rows[0].token,undefined);assert.ok(d.rows[0].url.includes('dadosabertos.compras.gov.br'));
+});
+
+
+test('instrument catalogue advances beyond initial pages and reports rejected units',async()=>{
+ const year=new Date().getUTCFullYear(),cnpj='12345678000199',purchase=n=>cnpj+'-1-'+String(n).padStart(6,'0')+'/'+year,ata=n=>purchase(n)+'-000001';
+ const row=n=>({numeroControlePncpAta:ata(n),numeroControlePncpCompra:purchase(n),numeroItem:'1',codigoItem:458904,descricaoItem:'Arroz branco tipo 1',itemExcluido:false,classificacaoFornecedor:'001',valorUnitario:4+n/100,quantidadeHomologadaVencedor:100,dataAssinatura:day()});
+ const calls=[];const mock=async url=>{const u=new URL(url),p=u.pathname;if(p.endsWith('/2_consultarARPItem')){const page=Number(u.searchParams.get('pagina'));calls.push(page);return {resultado:page===1?[row(1)]:[row(2),row(3),row(4)],totalRegistros:30}}if(p==='/api/search/')return {total:0,items:[]};const n=Number(p.split('/compras/')[1]?.split('/')[1]);if(p.endsWith('/atas/1'))return {numeroControlePNCP:ata(n),cancelado:false};if(p.endsWith('/itens/1'))return {numeroItem:1,descricao:'Arroz branco tipo 1',unidadeMedida:n===1?'Embalagem 5 KG':'Quilograma',catalogoCodigoItem:458904};throw Error('Unexpected '+url)};
+ const base={mode:'auto',evidence:'instrument',kind:'ata',code:'458904',type:'material',description:'Arroz branco tipo 1',unit:'KG'};
+ const a=await priceQuery(42,new URLSearchParams(base),mock);assert.equal(a.rows.length,0);assert.ok(a.diagnostics.unit_rejected>=1);assert.equal(a.next_cursor,200);
+ const b=await priceQuery(42,new URLSearchParams({...base,cursor:'200'}),mock);assert.equal(b.next_cursor,300);
+ const c=await priceQuery(42,new URLSearchParams({...base,cursor:'1300'}),mock);assert.equal(c.complete,true);assert.equal(new Set(c.rows.map(r=>r.instrument_id)).size,3);assert.ok(calls.includes(2));
+});
+
+test('official prices use PNCP backend only for transient detail failures',async()=>{
+ const calls=[];const detail='https://pncp.gov.br/api/pncp/v1/orgaos/12345678000199/compras/2026/1/itens/1';
+ const clients={pncp:{get:async url=>{calls.push(url);throw Object.assign(Error('gateway unavailable'),{status:503})}},backend:{get:async url=>{calls.push(url);return {body:{numeroItem:1}}}},federal:{get:async()=>({body:{resultado:[]}})}};
+ assert.deepEqual(await officialPriceGet(detail,clients),{numeroItem:1});assert.equal(calls.length,2);assert.match(calls[1],/pncp-api/);
+ clients.pncp.get=async()=>{throw Object.assign(Error('rate limit'),{status:429})};await assert.rejects(officialPriceGet(detail,clients),/rate limit/);assert.equal(calls.length,2);
 });
