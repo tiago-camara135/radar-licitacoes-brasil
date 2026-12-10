@@ -679,6 +679,23 @@ try{
   const stream=await download.createReadStream();const chunks=[];for await(const chunk of stream)chunks.push(chunk);const bytes=Buffer.concat(chunks);assert.equal(bytes.subarray(0,ext==='pdf'?5:2).toString(),ext==='pdf'?'%PDF-':'PK');
   const fallback=page.locator('#pbPrices .rp-download-links a[data-format="'+ext+'"]');await fallback.waitFor({state:'visible'});const [retry]=await Promise.all([page.waitForEvent('download',{timeout}),fallback.click()]);assert.equal(retry.suggestedFilename(),'radar-pesquisa-precos.'+ext);
  }
+
+ // Direct native browser download: real authenticated route, no mocked file bytes.
+ for(const [label,ext] of [['Download pelo navegador (PDF)','pdf'],['Download pelo navegador (Excel)','xlsx']]){
+  const existing=new Set(ctx.pages());let timer,listener,attach,cleanup;
+  const event=new Promise((resolve,reject)=>{
+   listener=d=>{clearTimeout(timer);resolve(d)};
+   attach=p=>p.on('download',listener);
+   cleanup=()=>{clearTimeout(timer);ctx.off('page',attach);for(const p of ctx.pages())p.off('download',listener)};
+   for(const p of ctx.pages())attach(p);ctx.on('page',attach);
+   timer=setTimeout(()=>reject(Error('Native browser download timed out: '+ext)),timeout);
+  });
+  let nativeFile;try{await page.locator('#pbPrices').getByRole('button',{name:label,exact:true}).click();nativeFile=await event}finally{cleanup?.()}
+  assert.equal(nativeFile.suggestedFilename(),'radar-pesquisa-precos.'+ext);
+  const stream=await nativeFile.createReadStream();const chunks=[];for await(const chunk of stream)chunks.push(chunk);assert.equal(Buffer.concat(chunks).subarray(0,ext==='pdf'?5:2).toString(),ext==='pdf'?'%PDF-':'PK');
+  for(const p of ctx.pages())if(!existing.has(p))await p.close();
+ }
+ note('Radar price native PDF/XLSX downloads passed');
  for(const theme of ['light','dark']){await page.setViewportSize({width:390,height:844});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);const size=await page.evaluate(()=>({w:innerWidth,s:document.documentElement.scrollWidth}));assert.ok(size.s<=size.w+6,'Prices mobile overflow '+theme)}
  await page.setViewportSize({width:1280,height:800});
  note('Radar Preços Públicos: multi-item selection, authenticated report, native PDF/XLSX downloads and responsive themes passed');
