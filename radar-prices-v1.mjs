@@ -187,17 +187,19 @@ export async function instrumentBasket(uid,p,get=official){
  if(!success&&!catalog)throw Object.assign(Error('Fontes oficiais indisponíveis.'),{status:503});
  const docs=[];for(let i=0;i<Math.max(0,...groups.map(g=>g.length));i++)for(const g of groups)if(g[i])docs.push(g[i]);
  
+ let objectChecked=0;
  for(let i=offset;i<docs.length;i++){
-  if(rows.length>=limit||documents>=6||Date.now()>=deadline){next=page*100+i;break}
-  const doc=docs[i];if(doc.cancelled||doc.kind==='ata'&&!doc.control||instruments.has(doc.id))continue;documents++;
+  if(rows.length>=limit||objectChecked>=6||Date.now()>=deadline){next=page*100+i;break}
+  const doc=docs[i];if(doc.cancelled||doc.kind==='ata'&&!doc.control||instruments.has(doc.id))continue;documents++;objectChecked++;
   try{
    if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}
    else {const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(!catalog&&/^\d{1,8}$/.test(String(item.catalog||''))&&['material','service'].includes(item.type))catalog={code:String(item.catalog),type:item.type};if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}
   }catch{failures++}
  }
  if(rows.length<limit&&catalog&&directRecords===0&&directChecked===0&&Date.now()<deadline-5000)await directArp();
- if(rows.length<limit&&catalog&&Date.now()<deadline-5000){const extraDocs=await discover();for(const doc of [...new Map(extraDocs.map(x=>[x.id,x])).values()]){if(rows.length>=limit||documents>=9||Date.now()>=deadline)break;if(instruments.has(doc.id)||docs.some(x=>x.id===doc.id))continue;documents++;try{if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}else{const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}}catch{failures++}}}
+ if(rows.length<limit&&catalog&&Date.now()<deadline-5000){const extraDocs=await discover();for(const doc of [...new Map(extraDocs.map(x=>[x.id,x])).values()]){if(rows.length>=limit||objectChecked>=9||Date.now()>=deadline)break;if(instruments.has(doc.id)||docs.some(x=>x.id===doc.id))continue;documents++;objectChecked++;try{if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}else{const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}}catch{failures++}}}
  if(rows.length<limit&&catalog&&page<100&&Date.now()>=deadline-3000)next=(page+1)*100;
+ if(next!==null&&next<=cursor)next=page<100?(page+1)*100:null;
  if(next===null&&rows.length<limit&&page<100&&(settled.some(s=>s.status==='fulfilled'&&s.value.has_more)||catalog&&(directMore||page<8||page%2===1)))next=(page+1)*100;
  return result();
 }
