@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable,Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {Worker} from 'node:worker_threads';
 import unzipper from 'unzipper';
 import {parse} from '@fast-csv/parse';
 const root='https://repositorio.dados.gov.br/seges/comprasgov/';
@@ -36,7 +37,7 @@ export async function scanOfficialCsv(path,required,visit,{fetcher=fetch}={}){
   const parser=parse({headers:h=>h.map(x=>String(x).replace(/^\uFEFF/,'').trim().toLowerCase()),delimiter:';',ignoreEmpty:true});
   let valid=false;parser.on('headers',h=>{valid=required.every(k=>h.includes(k));if(!valid)parser.destroy(Error('Colunas oficiais ausentes.'))});
   const stream=pipeline(entries[0].stream(),limiter(600*MB),parser);stream.catch(()=>{});
-  try{for await(const row of parser){if(valid)visit(row)}}finally{await stream}
+  let count=0;try{for await(const row of parser){if(valid)visit(row);if(++count%2048===0)await new Promise(r=>setTimeout(r,15))}}finally{await stream}
   if(!valid)throw Error('CSV oficial sem cabeçalho válido.');
  }finally{await fs.rm(dir,{recursive:true,force:true})}
 }
@@ -97,7 +98,17 @@ export async function collectArchivePrices({description,requestedUnit,catalog,no
 }
 // One archive job at a time and bounded results cache, shared between users without storing credentials.
 const cache=new Map();let active=null;
-export async function archivePriceSearch(params,{waitMs=16000,collect=collectArchivePrices}={}){
+// The public ZIP/CSV processing runs outside the web server event loop, with a bounded heap and wall-clock budget.
+export function collectArchiveInWorker({onProgress=()=>{},...params}){
+ return new Promise((resolve,reject)=>{
+  const worker=new Worker(new URL('./radar-price-archive-worker-v1.mjs',import.meta.url),{workerData:params,execArgv:[],env:{NODE_ENV:process.env.NODE_ENV||'production'},resourceLimits:{maxOldGenerationSizeMb:112,maxYoungGenerationSizeMb:16}});
+  let done=false;const finish=(err,value)=>{if(done)return;done=true;clearTimeout(timer);void worker.terminate();err?reject(err):resolve(value)};
+  const timer=setTimeout(()=>finish(Object.assign(Error('Tempo de cruzamento dos arquivos oficiais excedido.'),{name:'ArchiveTimeout'})),300000);
+  worker.on('message',msg=>{if(msg?.type==='progress')onProgress(msg.value);else if(msg?.type==='result')finish(null,msg.value);else if(msg?.type==='error')finish(Object.assign(Error('Processamento dos arquivos oficiais indisponível.'),{name:msg.name||'ArchiveError'}))});
+  worker.on('error',e=>finish(e));worker.on('exit',code=>{if(!done)finish(Error('Processamento oficial encerrado: '+code))});
+ })
+}
+export async function archivePriceSearch(params,{waitMs=16000,collect=collectArchiveInWorker}={}){
  const makeKey=c=>JSON.stringify([fold(params.description),unit(params.requestedUnit),c||'',params.now]);const k=makeKey(params.catalog);let e=cache.get(k);const generic=params.catalog?cache.get(makeKey('')):null;if(!e&&generic&&generic.expires>Date.now()&&(generic.progress?.catalogHint===String(params.catalog)||generic.result?.catalogHint===String(params.catalog)))e=generic;
  if(e&&e.expires<Date.now()){cache.delete(k);e=null}
  if(!e){
