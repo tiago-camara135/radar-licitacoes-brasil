@@ -1,0 +1,42 @@
+name: Inspect official rice evidence
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/inspect-rice-evidence.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          python - <<'PY'
+          import urllib.request,zipfile,io,csv,collections
+          base='https://repositorio.dados.gov.br/seges/comprasgov/'
+          def rows(path):
+              with urllib.request.urlopen(base+path,timeout=60) as r: data=r.read(65*1024*1024+1)
+              assert len(data)<=65*1024*1024
+              with zipfile.ZipFile(io.BytesIO(data)) as z:
+                  member=next(i for i in z.infolist() if i.filename.lower().endswith('.csv'))
+                  with z.open(member) as f:
+                      yield from csv.DictReader(io.TextIOWrapper(f,encoding='utf-8-sig'),delimiter=';')
+          candidates={}
+          for x in rows('arp/2026/atas_itens_2026.csv.zip'):
+              if x['codigo_item'].lstrip('0')=='458904':
+                  k=x['numero_controle_pncp_ata']
+                  if k not in candidates and len(candidates)<100: candidates[k]=x
+          print('code records',len(candidates),flush=True)
+          for x in list(candidates.values())[:6]:
+              print({k:x[k] for k in ['numero_controle_pncp_ata','numero_controle_pncp_compra','numero_item','codigo_item','descricao_item','data_assinatura','data_vigencia_inicial','valor_unitario','quantidade_homologada_vencedor','item_excluido','classificacao_fornecedor','percentual_maior_desconto','valor_total']},flush=True)
+          for x in rows('arp/2026/atas_2026.csv.zip'):
+              if x['numero_controle_pncp_ata'] in candidates:
+                  print('ata',{k:x[k] for k in ['numero_controle_pncp_ata','numero_controle_pncp_compra','ata_excluido','ativo_inativo_log_sys','status_ata','data_assinatura','nome_orgao']},flush=True)
+                  break
+          n=0
+          for x in rows('pncp/2026/11/compra_item_2026_11.csv.zip'):
+              if x['cod_item_catalogo'].lstrip('0')=='458904':
+                  print('item',{k:x[k] for k in ['numero_controle_PNCP_compra','numero_item_pncp','cod_item_catalogo','descricao_resumida','unidade_medida','data_inclusao_pncp']},flush=True)
+                  n+=1
+                  if n==3: break
+          PY
