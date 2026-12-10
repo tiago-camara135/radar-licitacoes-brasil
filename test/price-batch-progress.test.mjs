@@ -37,3 +37,9 @@ test('single item can be retried without displacing batch order',async()=>{
  await h.env.run(h.items[5]); await h.env.run();
  assert.deepEqual(h.called,[5,0,1,2,3,4]);
 });
+
+
+test('a single search continues beyond four rounds to retrieve all three distinct references',async()=>{
+ let n=0;const h=harness(1,it=>{n++;it.autoMore=n<7;if(n===5||n===6||n===7)it.refs.push(n);return it.refs.length===3});
+ await h.env.run();assert.equal(h.called.length,7);assert.equal(h.items[0].refs.length,3);assert.equal(h.scrolls(),1);
+});
