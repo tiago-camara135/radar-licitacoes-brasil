@@ -1,0 +1,33 @@
+name: Inspect official CSV schema
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/inspect-price-csv.yml'
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect headers of actual official archives
+        run: |
+          python - <<'PY'
+          import urllib.request, zipfile, io, csv
+          base='https://repositorio.dados.gov.br/seges/comprasgov/'
+          paths=['arp/2026/atas_2026.csv.zip','arp/2026/atas_itens_2026.csv.zip','pncp/2026/11/compra_item_2026_11.csv.zip']
+          for path in paths:
+              try:
+                  with urllib.request.urlopen(base+path,timeout=60) as r:
+                      data=r.read(65*1024*1024+1)
+                  assert len(data)<=65*1024*1024
+                  with zipfile.ZipFile(io.BytesIO(data)) as z:
+                      member=next(i for i in z.infolist() if i.filename.lower().endswith('.csv'))
+                      with z.open(member) as f:
+                          first=f.readline().decode('utf-8-sig',errors='replace')
+                          print(path,member.filename,'header:',first.strip(),flush=True)
+              except Exception as e:
+                  print(path,type(e).__name__,str(e),flush=True)
+                  raise
+          PY
