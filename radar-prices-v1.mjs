@@ -5,7 +5,9 @@ import {pncpBackendUrl} from './pncp-document-resilience-v1.mjs';
 import {archivePriceSearch} from './radar-price-archive-v1.mjs';
 const transport=createPncpTransport({spacing:500,maxConcurrent:2,maxRetries:0,timeoutMs:6500,acceptBody:b=>b&&typeof b==='object'});
 const backendTransport=createPncpTransport({spacing:600,maxConcurrent:2,maxRetries:0,timeoutMs:6500,acceptBody:b=>b&&typeof b==='object'});
-const SECRET=randomBytes(32);
+// Stable across free-tier restarts; dedicated signing secret preferred. Derive a domain-separated key from the existing private database credential otherwise.
+const signingMaterial=process.env.PRICE_SIGNING_SECRET||process.env.DATABASE_URL;
+const SECRET=signingMaterial?createHmac('sha256',signingMaterial).update('radar-price-reference-v2').digest():randomBytes(32);
 const bad=m=>Object.assign(new Error(m),{status:400});
 const clean=(v,n=500)=>String(v??'').trim().slice(0,n);
 const fold=v=>clean(v,2000).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
@@ -36,8 +38,8 @@ function int(v,min=1,max=999999999){const n=Number(v);if(!Number.isInteger(n)||n
 function control(v){const s=clean(v,80),m=s.match(/^(\d{14})-1-(\d{1,9})\/(\d{4})(?:-(\d{1,9}))?$/);if(!m)throw bad('Informe o número de controle PNCP de uma compra ou ata.');return {cnpj:m[1],seq:int(m[2]),year:int(m[3],2000,2100),ata:m[4]?int(m[4]):null,purchase:m[1]+'-1-'+String(Number(m[2])).padStart(6,'0')+'/'+m[3],id:s}}
 function links(c){return {url:'https://pncp.gov.br/app/editais/'+c.cnpj+'/'+c.year+'/'+c.seq,ata_url:c.ata?'https://pncp.gov.br/app/atas/'+c.cnpj+'/'+c.year+'/'+c.seq+'/'+c.ata:null}}
 const base=c=>pncp+c.cnpj+'/compras/'+c.year+'/'+c.seq;
-function pack(uid,r){const payload=Buffer.from(JSON.stringify({uid:String(uid),expires:Date.now()+7200000,r})).toString('base64url');return payload+'.'+createHmac('sha256',SECRET).update(payload).digest('base64url')}
-function unpack(uid,t){if(typeof t!=='string'||t.length>12000)throw bad('Referência inválida.');const [p,s,...rest]=t.split('.');if(!p||!s||rest.length)throw bad('Referência inválida.');const h=createHmac('sha256',SECRET).update(p).digest(),v=Buffer.from(s,'base64url');if(h.length!==v.length||!timingSafeEqual(h,v))throw bad('Referência não verificada.');let d;try{d=JSON.parse(Buffer.from(p,'base64url').toString())}catch{throw bad('Referência inválida.')}if(d.uid!==String(uid)||d.expires<Date.now())throw bad('Referência expirada ou de outra sessão. Consulte novamente.');return d.r}
+function pack(uid,r){const payload=Buffer.from(JSON.stringify({uid:String(uid),expires:Date.now()+24*60*60*1000,r})).toString('base64url');return payload+'.'+createHmac('sha256',SECRET).update(payload).digest('base64url')}
+function unpack(uid,t){if(typeof t!=='string'||t.length>12000)throw bad('Referência inválida.');const [p,s,...rest]=t.split('.');if(!p||!s||rest.length)throw bad('Referência inválida.');const h=createHmac('sha256',SECRET).update(p).digest(),v=Buffer.from(s,'base64url');if(h.length!==v.length||!timingSafeEqual(h,v))throw bad('Referência não verificada ou emitida por versão anterior. Remova-a e consulte novamente as fontes oficiais.');let d;try{d=JSON.parse(Buffer.from(p,'base64url').toString())}catch{throw bad('Referência inválida.')}if(d.uid!==String(uid)||d.expires<Date.now())throw bad('Referência expirada ou de outra sessão. Consulte novamente.');return d.r}
 const priceRow=(uid,r)=>({...r,token:pack(uid,r)});
 function sourceRow(r){return { ...r,accessed_at:new Date().toISOString() }}
 function federalRow(z,code,source){
@@ -175,7 +177,7 @@ export async function instrumentBasket(uid,p,get=official){
  if(description.length<3||!u||!['all','ata','contrato'].includes(kind)||uf&&!/^[A-Z]{2}$/.test(uf))throw bad('Informe item, unidade e tipo de instrumento.');
  const terms=words(description),matches=r=>{const s=new Set(words(r.description));return terms.length>0&&terms.every(w=>s.has(w))};
  const limit=int(p.get('limit')||3,1,3),cursor=int(p.get('cursor')||100,100,10059),page=Math.floor(cursor/100),offset=cursor%100,seen=new Set(clean(p.get('exclude'),500).split(',').filter(Boolean)),instruments=new Set(clean(p.get('exclude_instruments'),500).split(',').filter(Boolean)),rows=[];
- const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+35000;
+ const now=today(),cut=new Date(now+'T00:00:00Z');cut.setUTCFullYear(cut.getUTCFullYear()-1);const cutoff=cut.toISOString().slice(0,10),deadline=Date.now()+40000;
  let documents=0,failures=0,next=null,success=0;const sourceErrors={};const rawGet=get;get=async url=>{const remaining=deadline-Date.now();if(remaining<=0)throw Object.assign(Error('Tempo de pesquisa atingido.'),{status:504});let timer;try{return await Promise.race([rawGet(url),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('Fonte demorou a responder.'),{status:504})),remaining)})])}catch(error){const u=new URL(url),route=u.hostname+(u.pathname.includes('consultarARPItem')?':arp':u.pathname.includes('contratos')?':contrato':u.pathname.includes('/itens')?':item':u.pathname.includes('/atas')?':ata':u.pathname.includes('/search')?':busca':':catalogo');const status=Number(error?.status)||0;const cause=status?'HTTP_'+status:error?.name==='AbortError'||error?.name==='TimeoutError'?'TIMEOUT':String(error?.cause?.code||error?.code||'NETWORK').replace(/[^A-Z0-9_]/gi,'').slice(0,40);const k=route+':'+cause;sourceErrors[k]=(sourceErrors[k]||0)+1;throw error}finally{clearTimeout(timer)}};
  const kinds=kind==='all'?['ata','contrato']:[kind];let catalog=/^\d{1,8}$/.test(p.get('code')||'')?{code:p.get('code'),type:p.get('type')==='service'?'service':'material'}:null;
  const add=r=>{if(!r||rows.length>=limit||!r.token||!r.instrument_id||instruments.has(r.instrument_id)||seen.has(r.process)||!matches(r)||unit(r.unit)!==unit(u)||uf&&r.uf!==uf||!r.date||r.date<cutoff||r.date>now||r.validity?.cancelled)return;instruments.add(r.instrument_id);seen.add(r.process);rows.push(r)};
@@ -190,7 +192,7 @@ export async function instrumentBasket(uid,p,get=official){
  // The catalogue route receives first priority instead of the remaining time of object search.
  const archiveAllowed=live&&kind!=='contrato'&&!uf;
  const tryArchive=async(waitMs)=>{if(!archiveAllowed||rows.length>=limit)return;const d=await archivePriceSearch({description,requestedUnit:u,catalog:catalog?.code||'',now},{waitMs});archivePending=d.pending;archiveCandidates=d.candidates;archiveErrors=d.errors;for(const r of d.rows)add(priceRow(uid,r))};
- if(archiveAllowed){await tryArchive(9000);if(rows.length===limit)return result()}
+ if(archiveAllowed){await tryArchive(0);if(rows.length===limit)return result()}
  if(catalog){await directArp();if(rows.length===limit)return result()}
 
  // Search by catalogue independently of the instrument's generic title.
@@ -216,9 +218,9 @@ export async function instrumentBasket(uid,p,get=official){
   }catch{failures++}
  }
  if(rows.length<limit&&catalog&&directRecords===0&&directChecked===0&&Date.now()<deadline-5000)await directArp();
- if(rows.length<limit&&catalog&&Date.now()<deadline-5000){const extraDocs=await discover();for(const doc of [...new Map(extraDocs.map(x=>[x.id,x])).values()]){if(rows.length>=limit||objectChecked>=9||Date.now()>=deadline)break;if(instruments.has(doc.id)||docs.some(x=>x.id===doc.id))continue;documents++;objectChecked++;try{if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}else{const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}}catch{failures++}}}
+ if(rows.length<limit&&catalog&&Date.now()<deadline-5000&&(!live||!directRecords)){const extraDocs=await discover();for(const doc of [...new Map(extraDocs.map(x=>[x.id,x])).values()]){if(rows.length>=limit||objectChecked>=9||Date.now()>=deadline)break;if(instruments.has(doc.id)||docs.some(x=>x.id===doc.id))continue;documents++;objectChecked++;try{if(doc.kind==='contrato'){const r=await contractItemPrices(uid,doc.id,get,description,u,uf);for(const x of r.rows)add(x)}else{const r=await priceQuery(uid,new URLSearchParams({mode:'ata-items',control:doc.control,page:'1'}),get);for(const item of r.rows.filter(matches).slice(0,2)){if(Date.now()>=deadline)break;const found=await priceQuery(uid,new URLSearchParams({mode:'ata-prices',control:doc.control,item:String(item.item),page:'1',uf}),get);for(const x of found.rows)add(x)}}}catch{failures++}}}
  if(rows.length<limit&&catalog&&page<100&&Date.now()>=deadline-3000)next=(page+1)*100;
- if(archiveAllowed&&rows.length<limit){await tryArchive(Math.max(0,Math.min(3000,deadline-Date.now()-100)));if(rows.length===limit)return result()}
+ if(archiveAllowed&&rows.length<limit){await tryArchive(Math.max(0,Math.min(4000,deadline-Date.now()-100)));if(rows.length===limit)return result()}
  if(next!==null&&next<=cursor)next=page<100?(page+1)*100:null;
  if(next===null&&rows.length<limit&&page<100&&(settled.some(s=>s.status==='fulfilled'&&s.value.has_more)||catalog&&(directMore||page<12||page%12!==0)))next=(page+1)*100;
  return result();
